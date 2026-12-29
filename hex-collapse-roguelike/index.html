@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hex collapse</title>
+<meta name="claude:search" content="A turn-based hex strategy roguelike prototype for one player against computer rivals with different characters. The player captures land, earns gold, pays upkeep, and cuts rival realms apart so their armies starve. After each conquest the map grows, bigger rivals appear and the player picks a perk. Pixel-art units on flat coloured hexes over a dark sea, with pinch zoom. In the tradition of Slay and Antiyoy.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;700&display=swap">
+<style>
+/* Three flat realm colours on dark sea. Same in both themes. */
+:root{color-scheme:dark;--sea:#0b1016;--me:#eef6f2;--bad:#ff6a55}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--sea);color:var(--me);font:17px/1.35 "Pixelify Sans",ui-monospace,monospace;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+body{display:flex;flex-direction:column;align-items:center}
+#hud,#foot{width:min(100%,560px);padding:8px 12px}
+#row{display:flex;justify-content:space-between;font-size:19px;font-weight:700}
+#bar{display:flex;height:16px;margin-top:6px;background:#2a343d;position:relative}#bar i{height:100%;transition:width .3s}
+#mark{position:absolute;top:-4px;bottom:-4px;width:3px;background:var(--me)}
+#stage{flex:1;width:100%;position:relative;overflow:hidden}
+#c{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#info{min-height:46px;display:flex;align-items:center;justify-content:center;text-align:center}
+#info b,#text>p b{color:var(--bad)}
+#shop{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#btns{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:8px}
+button{font:inherit;font-weight:700;min-height:50px;border:3px solid var(--me);background:var(--sea);color:var(--me);cursor:pointer;padding:2px 6px;line-height:1.1}
+button.main,button.on{background:var(--me);color:var(--sea)}
+#btns button{font-size:21px}button:disabled{opacity:.4}
+button small{display:block;font-size:14px;font-weight:400}
+:focus-visible{outline:3px dashed var(--bad);outline-offset:2px}
+#panel{position:fixed;inset:0;display:grid;place-items:center;padding:12px;overflow:auto}
+#box{background:var(--sea);border:4px solid var(--me);padding:16px;width:min(100%,400px)}
+h1{margin:0 0 8px;font-size:34px;line-height:1.05}#text p{margin:0 0 5px;font-size:16px;line-height:1.25}
+#row{align-items:center;gap:8px;font-size:17px;white-space:nowrap}
+#go,#fresh{width:100%;margin-top:8px;font-size:22px}
+#go{position:sticky;bottom:0;box-shadow:0 0 0 6px var(--sea)}
+#tools{position:absolute;right:8px;top:6px;display:grid;gap:6px}
+#tools button{width:46px;min-height:46px;font-size:24px;padding:0;background:#0b1016d0}
+#menu{min-height:34px;padding:0 10px;font-size:16px;border-width:2px}
+label{display:flex;align-items:center;gap:10px;min-height:44px;line-height:1.2;cursor:pointer}
+input{appearance:none;width:22px;height:22px;margin:0;border:3px solid var(--me);flex:none}
+input:checked{background:var(--me);box-shadow:inset 0 0 0 3px var(--sea)}
+#left{position:absolute;left:8px;top:6px;display:grid;gap:6px;justify-items:start}
+#left button{min-height:46px;padding:0 12px;background:#0b1016d0}#left button.on{background:var(--me)}
+.foe{display:flex;gap:10px;align-items:flex-start;margin:0 0 6px;font-size:16px;line-height:1.25}
+.foe i{flex:none;width:18px;height:18px;margin-top:1px}
+.perk{display:block;width:100%;text-align:left;margin-top:8px;padding:8px 12px;font-weight:400}
+.perk b{display:block;font-size:20px}
+</style>
+</head>
+<body>
+<div id="hud"><div id="row"><span id="gold">14 gold</span><span id="turn">Map 1</span><button id="menu">Menu</button></div><div id="bar"><i id="b0" style="background:#eef6f2"></i><i id="b1" style="background:#ff6a55"></i><i id="b2" style="background:#5b9dff"></i><i id="b3" style="background:#b98cff"></i><div id="mark"></div></div></div>
+<div id="stage"><canvas id="c"></canvas><div id="left"><button id="next">Next unit</button><button id="all">Send all</button></div><div id="tools"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="fit" aria-label="Show whole map" style="font-size:16px">All</button></div></div>
+<div id="foot"><div id="info" aria-live="polite"></div>
+<div id="shop"><button id="unit">Peasant<small>10 gold</small></button><button id="farm">Farm<small>12 gold</small></button><button id="tower">Tower<small>15 gold</small></button></div>
+<div id="btns"><button id="undo">Undo</button><button id="end" class="main">End turn</button></div></div>
+<div id="panel"><div id="box">
+  <h1 id="title">Hex collapse</h1>
+  <div id="text">
+    <p>You're white. Conquer the small island. Then the sea falls, new land appears, and bigger rivals are waiting. Four maps, one life.</p>
+    <p>Every hex earns 1 gold. Units cost upkeep: run out and your whole army starves.</p>
+    <p><b>Encircle free land</b> so no rival touches it, and all of it is yours at once.</p>
+    <p><b>Cut a realm in two</b> and the half without its capital has no gold. Its army starves next turn.</p>
+    <p><b>Tap far away</b> and a unit walks there by itself over several turns. Tap a unit twice and it stays put.</p>
+    <p>Units keep walking through enemy land nobody guards:</p>
+    <svg viewBox="0 0 268 86" role="img" aria-label="A unit walks through two open enemy hexes and stops at the hex guarded by a tower" style="display:block;width:100%;max-width:290px;margin:2px auto 8px;font-family:inherit"><polygon points="54.7,46.2 30.0,60.5 5.3,46.3 5.3,17.8 30.0,3.5 54.7,17.7" fill="#eef6f2"/><polygon points="106.6,46.2 82.0,60.5 57.3,46.3 57.3,17.8 82.0,3.5 106.6,17.7" fill="#ff6a55"/><polygon points="158.6,46.2 133.9,60.5 109.2,46.3 109.2,17.8 133.9,3.5 158.6,17.7" fill="#ff6a55"/><polygon points="210.6,46.2 185.9,60.5 161.2,46.3 161.2,17.8 185.9,3.5 210.6,17.7" fill="#ff6a55"/><polygon points="262.5,46.2 237.8,60.5 213.2,46.3 213.2,17.8 237.8,3.5 262.5,17.7" fill="#ff6a55"/><path fill="#0b1016" d="M24.9 20.1h3.4v3.4h-3.4zM28.3 20.1h3.4v3.4h-3.4zM24.9 23.5h3.4v3.4h-3.4zM28.3 23.5h3.4v3.4h-3.4zM21.5 26.9h3.4v3.4h-3.4zM24.9 26.9h3.4v3.4h-3.4zM28.3 26.9h3.4v3.4h-3.4zM31.7 26.9h3.4v3.4h-3.4zM18.1 30.3h3.4v3.4h-3.4zM24.9 30.3h3.4v3.4h-3.4zM28.3 30.3h3.4v3.4h-3.4zM35.1 30.3h3.4v3.4h-3.4zM24.9 33.7h3.4v3.4h-3.4zM28.3 33.7h3.4v3.4h-3.4zM21.5 37.1h3.4v3.4h-3.4zM31.7 37.1h3.4v3.4h-3.4zM21.5 40.5h3.4v3.4h-3.4zM31.7 40.5h3.4v3.4h-3.4z"/><path fill="#0b1016" d="M225.9 20.1h3.4v3.4h-3.4zM232.7 20.1h3.4v3.4h-3.4zM239.5 20.1h3.4v3.4h-3.4zM246.3 20.1h3.4v3.4h-3.4zM225.9 23.5h3.4v3.4h-3.4zM229.3 23.5h3.4v3.4h-3.4zM232.7 23.5h3.4v3.4h-3.4zM236.1 23.5h3.4v3.4h-3.4zM239.5 23.5h3.4v3.4h-3.4zM242.9 23.5h3.4v3.4h-3.4zM246.3 23.5h3.4v3.4h-3.4zM229.3 26.9h3.4v3.4h-3.4zM232.7 26.9h3.4v3.4h-3.4zM239.5 26.9h3.4v3.4h-3.4zM242.9 26.9h3.4v3.4h-3.4zM229.3 30.3h3.4v3.4h-3.4zM232.7 30.3h3.4v3.4h-3.4zM239.5 30.3h3.4v3.4h-3.4zM242.9 30.3h3.4v3.4h-3.4zM229.3 33.7h3.4v3.4h-3.4zM232.7 33.7h3.4v3.4h-3.4zM236.1 33.7h3.4v3.4h-3.4zM239.5 33.7h3.4v3.4h-3.4zM242.9 33.7h3.4v3.4h-3.4zM229.3 37.1h3.4v3.4h-3.4zM232.7 37.1h3.4v3.4h-3.4zM236.1 37.1h3.4v3.4h-3.4zM239.5 37.1h3.4v3.4h-3.4zM242.9 37.1h3.4v3.4h-3.4zM225.9 40.5h3.4v3.4h-3.4zM229.3 40.5h3.4v3.4h-3.4zM232.7 40.5h3.4v3.4h-3.4zM236.1 40.5h3.4v3.4h-3.4zM239.5 40.5h3.4v3.4h-3.4zM242.9 40.5h3.4v3.4h-3.4zM246.3 40.5h3.4v3.4h-3.4z"/><path d="M67.0 32h24m-10 -9l10 9l-10 9" fill="none" stroke="#0b1016" stroke-width="5"/><path d="M118.9 32h24m-10 -9l10 9l-10 9" fill="none" stroke="#0b1016" stroke-width="5"/><path d="M175.9 22l20 20m0 -20l-20 20" stroke="#0b1016" stroke-width="6"/><text x="82.0" y="80" text-anchor="middle" font-size="12.5" fill="#eef6f2">open</text><text x="133.9" y="80" text-anchor="middle" font-size="12.5" fill="#eef6f2">open</text><text x="185.9" y="80" text-anchor="middle" font-size="12.5" fill="#eef6f2">guarded</text><text x="237.8" y="80" text-anchor="middle" font-size="12.5" fill="#eef6f2">tower</text></svg>
+    <p>The white mark on the bar is your goal for this map. Drag to move, pinch to zoom. Tap a rival to read its character.</p>
+  </div>
+  <div id="perks"></div>
+  <div id="opts"><label><input type="checkbox" id="oEasy">Easy: rivals act on instinct, without planning ahead</label><label><input type="checkbox" id="oVein">Gold veins: some hexes earn 5</label></div>
+  <button id="fresh" hidden>New run</button>
+  <button id="go" class="main">Play</button>
+</div></div>
+<script>
+/*LOGIC*/
+const C=39,RW=42,N=C*RW,P=4,UP=[0,2,6,18,36],NAME=['','Peasant','Spearman','Baron','Knight'],STAGES=4;
+const cube=i=>{const c=i%C,r=i/C|0;return[c-((r-(r&1))>>1),r]};
+const dist=(a,b)=>{const ra=a/C|0,rb=b/C|0,q=(a%C-((ra-(ra&1))>>1))-(b%C-((rb-(rb&1))>>1)),r=ra-rb;return(Math.abs(q)+Math.abs(r)+Math.abs(q+r))/2};
+const NB=[...Array(N)].map((_,i)=>{const c=i%C,r=i/C|0,o=r&1?[[1,0],[-1,0],[0,-1],[1,-1],[0,1],[1,1]]:[[1,0],[-1,0],[-1,-1],[0,-1],[-1,1],[0,1]];
+  return o.map(([x,y])=>[c+x,r+y]).filter(([x,y])=>x>=0&&y>=0&&x<C&&y<RW).map(([x,y])=>y*C+x)});
+const rnd=s=>{s.seed=(s.seed*1664525+1013904223)>>>0;return s.seed/4294967296};
+const pickOf=(s,a)=>a[rnd(s)*a.length|0];
+const clone=s=>({...s,own:s.own.slice(),ob:s.ob.slice(),sp:s.sp.slice(),un:s.un.map(u=>u&&{...u}),gold:s.gold.slice(),perk:{...s.perk},ev:[]});
+const land=s=>{let n=0;for(const o of s.own)if(o>-2)n++;return n},count=(s,w)=>{let n=0;for(const o of s.own)if(o===w)n++;return n};
+
+/* ---------- rivals: same rules, different heads ---------- */
+const CH={
+ farmer:{n:'the Farmer',d:'gets rich behind weak borders. Hit early.',farm:.5,fw:5.4,att:.7,tow:.5,hor:5,merge:.1},
+ raider:{n:'the Raider',d:'attacks nonstop and is always nearly broke. Cut its land.',farm:.12,fw:3,att:1.7,tow:0,hor:1.5,merge:.5},
+ builder:{n:'the Builder',d:'hides behind towers. Go around them, or bring barons.',farm:.34,fw:4.2,att:.75,tow:2,hor:5,merge:.3},
+ slicer:{n:'the Slicer',d:'looks for thin spots to cut you in two. Stay thick.',farm:.28,fw:4,att:1.1,tow:.8,hor:3,merge:.4,cut:1},
+ vulture:{n:'the Vulture',d:'always goes for the weakest realm. Do not be it.',farm:.28,fw:4,att:1,tow:.8,hor:3,merge:.4,weak:1}
+};
+/* ---------- perks for your run ---------- */
+const PERK={
+ boats:['Boats','Your units can walk across water'],
+ defect:['Defectors','Starving rival units join you, with the hex they stand on'],
+ domino:['Domino','Cut a realm in two and the lost half starves at once'],
+ siege:['Siege','Encircling also takes rival pieces of up to 8 hexes'],
+ shoot:['Archers','Each turn, every tower kills one weak unit within 2 hexes. Forts also hit barons'],
+ glory:['Blood and glory','A unit that beats another unit grows one level. Mind the upkeep!'],
+ militia:['Militia','Your farms guard like peasants'],
+ march:['Forced march','Breakthrough goes 7 hexes, not 4']};
+const has=(s,w,k)=>w===0&&!!s.perk[k];
+
+/* ---------- map: blobs with a shape of their own, tied together by narrow bridges ---------- */
+const isTree=b=>b==='tree'||b==='palm',coast=(s,i)=>NB[i].some(j=>s.own[j]===-2),treeAt=(s,i)=>coast(s,i)?'palm':'tree';   // palms hug the coast and spread fast
+const inside=i=>{const c=i%C,r=i/C|0;return c>0&&r>0&&c<C-1&&r<RW-1};
+function blob(s,at,size,style){
+  const a=rnd(s)*Math.PI,ca=Math.cos(a),sa=Math.sin(a),X=i=>(i%C+((i/C|0)&1)*.5)*1.732,Y=i=>(i/C|0)*1.5,x0=X(at),y0=Y(at),out=new Set(),R=Math.sqrt(size/2.6);
+  const m=i=>{const x=X(i)-x0,y=Y(i)-y0,u=x*ca+y*sa,v=-x*sa+y*ca,d=Math.hypot(x,y);
+    if(style==='long')return Math.hypot(u*.55,v*1.7);
+    if(style==='lake')return d<1.9?99:d;                                       // water in the middle
+    if(style==='horn')return u>.6&&Math.abs(v)<R*.55?99:d;                      // a bay
+    if(style==='star')return d*(1+.45*Math.cos(3*Math.atan2(v,u)));             // three arms
+    return d};
+  const c=[];for(let i=0;i<N;i++)if(inside(i)&&s.own[i]===-2&&dist(i,at)<R*2.6+2){let v=m(i)+rnd(s)*1.1;if(NB[i].some(j=>s.own[j]>-2))v+=5;c.push([v,i])}
+  c.sort((p,q)=>p[0]-q[0]);for(const[,i]of c.slice(0,size))out.add(i);
+  let best=[];const seen=new Set();for(const i of out)if(!seen.has(i)){const g=[i];seen.add(i);for(let k=0;k<g.length;k++)for(const j of NB[g[k]])if(out.has(j)&&!seen.has(j)){seen.add(j);g.push(j)}if(g.length>best.length)best=g}
+  return best}
+function bridge(s,A,B){let b=[1e9];for(const i of A)for(const j of B){const d=dist(i,j)+rnd(s)*.9;if(d<b[0])b=[d,i,j]}let[,i,j]=b;const add=[];
+  while(dist(i,j)>1){const o=NB[i].filter(k=>dist(k,j)<dist(i,j));i=pickOf(s,o);if(s.own[i]===-2){s.own[i]=-1;add.push(i);if(rnd(s)<.45){const w=NB[i].filter(k=>s.own[k]===-2&&inside(k));if(w.length){const k=pickOf(s,w);s.own[k]=-1;add.push(k)}}}}
+  return add}
+const STYLE=['round','long','lake','horn','star'];
+/* per stage: rivals, blob size, hexes a rival starts with, farms, towers, gold, army */
+const PLAN=[null,{n:1,size:24,own:6,farm:0,tow:0,gold:14,army:[]},{n:2,size:32,own:12,farm:1,tow:1,gold:12,army:[1,1]},{n:3,size:33,own:27,farm:7,tow:3,gold:60,army:[1,2,3,3]},{n:3,size:46,own:44,farm:15,tow:7,gold:160,army:[2,2,3,3,3,4]}];
+function settle(s,w,at,cells,p){                                 // give a realm its first land
+  const near=cells.slice().sort((a,b)=>dist(a,at)-dist(b,at)),mine=[near[0]];const q=new Set(mine);
+  while(mine.length<p.own){const o=near.find(i=>!q.has(i)&&s.own[i]===-1&&NB[i].some(j=>q.has(j)));if(o==null)break;q.add(o);mine.push(o)}
+  for(const i of mine){s.own[i]=w;s.ob[i]='';if(s.sp[i]==='chest')s.sp[i]=''}
+  const cap=mine.find(i=>!s.sp[i])??mine[0];s.ob[cap]='cap';s.sp[cap]='';s.gold[cap]=p.gold;
+  for(let k=0;k<p.farm;k++){const f=farmSpots(s,cap);if(f.length)s.ob[f[0]]='farm'}
+  const edge=mine.filter(i=>!s.ob[i]&&NB[i].some(j=>s.own[j]===-1));
+  for(let k=0;k<p.tow&&edge.length;k++)s.ob[edge.splice(rnd(s)*edge.length|0,1)[0]]='tower';
+  for(const l of p.army){const f=mine.filter(i=>!s.ob[i]&&!s.un[i]);if(f.length)s.un[pickOf(s,f)]={l,m:false,r:0}}
+}
+function decorate(s,cells,veins,chests){
+  for(const i of cells)if(s.own[i]===-1&&rnd(s)<(coast(s,i)?.09:.15))s.ob[i]=treeAt(s,i);
+  const put=k=>{for(let z=0;z<40;z++){const i=pickOf(s,cells);if(s.own[i]===-1&&!s.sp[i]&&!NB[i].some(j=>s.sp[j])){s.sp[i]=k;s.ob[i]='';return}}};
+  for(let k=0;k<veins;k++)put('vein');for(let k=0;k<chests;k++)put('chest')}
+function newRun(seed,opt={}){
+  const s={v:3,pact:false,base:0,seed:seed>>>0,own:Array(N).fill(-2),ob:Array(N).fill(''),sp:Array(N).fill(''),un:Array(N).fill(null),gold:Array(N).fill(0),round:1,who:0,stage:1,from:1,perk:{},ch:['','','',''],opt:{run:1,ram:1,loot:1,...opt},over:'',ev:[]};
+  for(let k=0;k<4;k++)rnd(s);const p=PLAN[1],mid=(RW>>1)*C+(C>>1),flip=rnd(s)<.5?1:-1;
+  const a=mid+4*C-2*flip,b=mid-4*C+2*flip,A=blob(s,a,p.size,pickOf(s,STYLE));for(const i of A)s.own[i]=-1;
+  const B=blob(s,b,p.size,pickOf(s,STYLE));for(const i of B)s.own[i]=-1;
+  const br=[...bridge(s,A,B),...(rnd(s)<.6?bridge(s,A.filter(i=>dist(i,b)>6),B):[])],all=[...A,...B,...br];
+  decorate(s,all,s.opt.vein?3:0,2);const far=(L,o)=>L.slice().sort((x,y)=>dist(y,o)-dist(x,o))[4];
+  settle(s,0,far(A,b),A,{...p});settle(s,1,far(B,a),B,p);
+  s.ch[1]=pickOf(s,['farmer','raider','slicer']);s.goal=Math.ceil(land(s)*.65);return s}
+function nextStage(s){                                           // the old land is yours, new land rises around it
+  s.stage++;s.over='';s.from=s.round;s.pact=false;const p={...PLAN[s.stage]};
+  for(let i=0;i<N;i++)if(s.own[i]>-2&&s.own[i]!==0){if(s.own[i]>0){s.un[i]=null;s.ob[i]='';s.gold[i]=0}s.own[i]=0;if(s.sp[i]==='chest')s.sp[i]=''}
+  fix(s,[0]);
+  for(let i=0;i<N;i++)if(s.gold[i]>40)s.gold[i]=40;                      // the victory feast empties the treasury
+  const old=[];for(let i=0;i<N;i++)if(s.own[i]>-2)old.push(i);const base=old.length,mid=(RW>>1)*C+(C>>1),R=Math.sqrt(p.size/2.6)*.72,cs=[],news=[];
+  for(let k=0;k<p.n;k++){let b=null,bv=1e9;
+    for(let z=0;z<500;z++){const i=rnd(s)*N|0,c=i%C,r=i/C|0;if(c<R+1||r<R+1||c>C-R-2||r>RW-R-2||s.own[i]>-2)continue;let d=99;for(const j of old)d=Math.min(d,dist(i,j));
+      if(d<R+2)continue;const o=Math.min(99,...cs.map(j=>dist(i,j)));const v=Math.abs(d-R-3.5)*1.5+Math.max(0,2*R+4-o)*4+dist(i,mid)*.12+rnd(s);if(v<bv){bv=v;b=i}}
+    cs.push(b)}
+  const bs=cs.map(c=>{const B=blob(s,c,p.size,pickOf(s,STYLE));for(const i of B)s.own[i]=-1;return B});
+  bs.forEach((B,k)=>{news.push(...B,...bridge(s,B,old));if(rnd(s)<.5)news.push(...bridge(s,B.slice().sort((x,y)=>dist(y,old[0])-dist(x,old[0])).slice(0,B.length>>1),old));
+    if(k&&rnd(s)<.75)news.push(...bridge(s,B,bs[k-1]))});
+  decorate(s,news,s.opt.vein?p.n+2:0,3);
+  const pool=Object.keys(CH);s.ch=['','','',''];bs.forEach((B,k)=>{const at=B.slice().sort((x,y)=>Math.min(...old.map(o=>dist(y,o)))-Math.min(...old.map(o=>dist(x,o))))[B.length>>2];
+    settle(s,k+1,at,B,p);s.ch[k+1]=pool.splice(rnd(s)*pool.length|0,1)[0]});
+  s.base=base;s.goal=base+Math.ceil((land(s)-base)*.6);s.who=0;fix(s);s.ev=[];income(s,0);
+}
+const rivals=s=>[1,2,3].filter(w=>s.own.some((o,i)=>o===w&&s.ob[i]==='cap'));
+const cleared=s=>count(s,0)>=s.goal||!rivals(s).length;
+
+/* ---------- rules ---------- */
+function region(s,i){const o=s.own[i],seen=new Set([i]),q=[i];while(q.length)for(const j of NB[q.pop()])if(s.own[j]===o&&!seen.has(j)){seen.add(j);q.push(j)}return[...seen]}
+function regions(s,w){const done=new Set(),out=[];for(let i=0;i<N;i++)if(s.own[i]===w&&!done.has(i)){const r=region(s,i);r.forEach(j=>done.add(j));out.push(r)}return out}
+const capOf=(s,i)=>region(s,i).find(j=>s.ob[j]==='cap')??-1;
+let money=function(s,cells){const w=s.own[cells[0]];let inc=0,up=0,farms=0;for(const i of cells){const o=s.ob[i];if(!isTree(o)){inc++;if(s.sp[i]==='vein')inc+=4}if(o==='farm'){inc+=4;farms++}if(o==='tower')up++;if(o==='fort')up+=6;if(s.un[i])up+=UP[s.un[i].l]}return{inc,up,net:inc-up,farms}};
+/* every connected realm of 2+ hexes has exactly one capital */
+function fix(s,who=[0,1,2,3]){for(const w of who)if(w>=0)for(const r of regions(s,w)){const caps=r.filter(i=>s.ob[i]==='cap');
+  if(r.length<2){caps.forEach(i=>{s.ob[i]='';s.gold[i]=0});continue}
+  if(!caps.length){const c=r.find(i=>!s.ob[i]&&!s.un[i]&&!s.sp[i])??r.find(i=>isTree(s.ob[i])||s.ob[i]==='grave')??r[0];s.ob[c]='cap';s.un[c]=null;s.gold[c]=0;
+    const n=r.filter(i=>s.un[i]).length;s.ev.push(['cut',c,w,n])}
+  else if(caps.length>1){caps.sort((a,b)=>s.gold[b]-s.gold[a]);for(const i of caps.slice(1)){s.gold[caps[0]]+=s.gold[i];s.gold[i]=0;s.ob[i]=''}}}}
+function guard(s,i){const o=s.own[i];if(o<0)return 0;let d=0;const see=j=>{if(s.own[j]!==o)return;const u=s.un[j],b=s.ob[j];if(u)d=Math.max(d,u.l===4&&s.opt.ram?1:u.l);if(b)d=Math.max(d,b==='cap'||b==='farm'&&has(s,o,'militia')?1:b==='tower'?2:b==='fort'?3:0)};see(i);for(const j of NB[i])see(j);return d}
+const beats=(s,l,i)=>l===4||l>guard(s,i);
+const canStand=(s,i,l)=>{const b=s.ob[i];return(!b||isTree(b)||b==='grave')&&(!s.un[i]||s.un[i].l+l<=4)};
+const range=s=>3+s.stage;                                      // longer walks on bigger maps, for everyone
+function targets(s,i){const u=s.un[i],o=s.own[i],out=new Map();if(!u||u.m)return out;
+  if(u.r){for(const j of NB[i])if(s.own[j]>=0&&s.own[j]!==o&&guard(s,j)===0)out.set(j,'take');return out}
+  const far=range(s),boat=has(s,o,'boats'),D=new Map([[i,0]]),q=[i];for(let h=0;h<q.length;h++){const a=q[h],d=D.get(a);if(d>=far)continue;for(const j of NB[a])if(!D.has(j)&&(boat||s.own[j]>-2)){D.set(j,d+1);if(s.own[j]===-2)q.push(j);else if(s.own[j]===o){q.push(j);if(canStand(s,j,u.l))out.set(j,'go')}else if(beats(s,u.l,j))out.set(j,'take')}}
+  return out}
+function buyTargets(s,cap,l){const out=new Map();for(const i of region(s,cap)){if(canStand(s,i,l))out.set(i,'go');for(const j of NB[i])if(!out.has(j)&&s.own[j]>-2&&s.own[j]!==s.own[cap]&&beats(s,l,j))out.set(j,'take')}return out}
+/* free land that touches nobody but you is yours at once */
+function encircle(s,j,w){const seen=new Set();let got=0;for(const a of NB[j]){const t=s.own[a],foe=t>=0&&t!==w&&has(s,w,'siege');if(t!==-1&&!foe||seen.has(a))continue;const g=[a];seen.add(a);let ok=true;
+    for(let h=0;h<g.length;h++)for(const k of NB[g[h]]){const o=s.own[k];if(o===t){if(!seen.has(k)){seen.add(k);g.push(k)}}else if(o>=-1&&o!==w)ok=o===-1&&!foe}
+    if(foe&&g.length>8)ok=false;
+    if(ok)for(const k of g){if(foe){if(s.ob[k]==='cap'){const c=capOf(s,j);if(c>=0)s.gold[c]+=s.gold[k];s.gold[k]=0}s.ob[k]='';s.un[k]=null}s.own[k]=w;got++;s.ev.push(['take',k,w]);open(s,k,w)}}
+  if(got)s.ev.push(['ring',j,w,got])}
+function open(s,k,w){if(s.sp[k]==='chest'){s.sp[k]='';const c=capOf(s,k);if(c>=0)s.gold[c]+=15;s.ev.push(['chest',k,w])}}
+function starve(s,cells,w){const d=cells.filter(i=>s.un[i]&&s.own[i]===w);if(!d.length)return;
+  if(w>0&&s.perk.defect){for(const i of d){s.own[i]=0;s.un[i].m=true;s.un[i].r=0;if(!isTree(s.ob[i]))s.ob[i]=''}s.ev.push(['join',d,w]);fix(s,[0,w]);return}
+  for(const i of d){s.un[i]=null;s.ob[i]=s.ob[i]||'grave'}s.ev.push(['starve',d,w])}
+function enter(s,j,u,w,kind){
+  if(kind==='go'){const c=s.ob[j];if(isTree(c)||c==='grave'){s.ob[j]='';if(isTree(c)){s.ev.push(['chop',j]);}if(isTree(c))s.gold[capOf(s,j)]+=3;u.m=true}
+    if(s.un[j]){const v=s.un[j];s.un[j]={l:v.l+u.l,m:v.m,r:v.r|0};s.ev.push(['merge',j])}else s.un[j]=u;return}
+  const v=s.own[j],g=guard(s,j),b=s.ob[j];let loot=0;
+  if(isTree(b)){loot=3;s.ev.push(['chop',j])}if(b==='cap'){if(s.opt.loot)loot=s.gold[j];s.gold[j]=0;s.ev.push(['loot',j,v,loot,w])}
+  if(['tower','fort','farm'].includes(b)){s.ev.push(['kill',j])}if(s.un[j]){s.ev.push(['kill',j]);if(has(s,w,'glory')&&u.l<4)u.l++}
+  s.ob[j]='';s.own[j]=w;s.un[j]=u;s.ev.push(['take',j,w]);
+  if(s.opt.run&&v>=0&&g===0&&(u.r|0)<(has(s,w,'march')?6:3)){u.r=(u.r|0)+1;u.m=false}else{u.m=true;u.r=0}
+  const e0=s.ev.length;fix(s,[w,v]);
+  if(has(s,w,'domino'))for(const e of s.ev.slice(e0))if(e[0]==='cut'&&e[2]===v&&e[3])starve(s,region(s,e[1]),v);
+  const c=capOf(s,j);if(c>=0)s.gold[c]+=loot;open(s,j,w);encircle(s,j,w);fix(s,[w]);
+  if(u.r&&!targets(s,j).size){u.m=true;u.r=0}
+}
+function move(s,i,j){const k=targets(s,i).get(j);if(!k)return false;const u=s.un[i];s.un[i]=null;if(k==='go'&&!s.un[j])u.m=true;enter(s,j,u,s.own[i],k);return true}
+const unitCost=(s,w,l)=>l*10,towerCost=()=>15;
+function buyUnit(s,cap,l,j){const w=s.own[cap],p=unitCost(s,w,l);if(s.gold[cap]<p)return false;const k=buyTargets(s,cap,l).get(j);if(!k)return false;s.gold[cap]-=p;enter(s,j,{l,m:false,r:0},w,k);return true}
+const farmCost=(s,cap)=>12+2*money(s,region(s,cap)).farms;
+function farmSpots(s,cap){return region(s,cap).filter(i=>!s.ob[i]&&!s.un[i]&&!s.sp[i]&&NB[i].some(j=>s.own[j]===s.own[cap]&&(s.ob[j]==='farm'||s.ob[j]==='cap')))}
+const towerSpots=(s,cap,fort)=>region(s,cap).filter(i=>!s.un[i]&&!s.sp[i]&&(!s.ob[i]||fort&&s.ob[i]==='tower'));
+function build(s,cap,what,i){const p=what==='farm'?farmCost(s,cap):what==='fort'?35:towerCost(s,s.own[cap]),ok=what==='farm'?farmSpots(s,cap):towerSpots(s,cap,what==='fort');if(s.gold[cap]<p||!ok.includes(i))return false;s.gold[cap]-=p;s.ob[i]=what;s.ev.push(['build',i]);return true}
+function income(s,w){
+  for(let i=0;i<N;i++)if(s.own[i]===w){if(s.ob[i]==='grave')s.ob[i]=s.sp[i]?'':treeAt(s,i);if(s.un[i]){s.un[i].m=false;s.un[i].r=0}}
+  for(const r of regions(s,w)){const c=r.find(i=>s.ob[i]==='cap');let broke=c==null;
+    if(c!=null&&s.round>1){s.gold[c]+=money(s,r).net;if(s.gold[c]<0){s.gold[c]=0;broke=true}}
+    if(broke)starve(s,r,w)}
+  if(!w&&s.perk.shoot)for(let i=0;i<N;i++)if(s.own[i]===0&&(s.ob[i]==='tower'||s.ob[i]==='fort')){let b=-1;for(let j=0;j<N;j++)if(s.un[j]&&s.own[j]>0&&dist(i,j)<=2&&s.un[j].l<=(s.ob[i]==='fort'?3:2)&&(b<0||s.un[j].l>s.un[b].l))b=j;if(b>=0){s.un[b]=null;s.ob[b]=s.ob[b]||'grave';s.ev.push(['shot',b,i])}}
+}
+function endTurn(s){
+  for(let k=0;k<P;k++){s.who=(s.who+1)%P;if(!s.who){s.round++;
+      const t=[];for(let i=0;i<N;i++)if(isTree(s.ob[i]))t.push(i);
+      for(const i of t){const palm=s.ob[i]==='palm';if(rnd(s)<(palm?.16:.04)){const o=NB[i].filter(j=>s.own[j]>-2&&!s.ob[j]&&!s.un[j]&&!s.sp[j]&&(!palm||coast(s,j)));if(o.length)s.ob[pickOf(s,o)]=palm?'palm':'tree'}}}
+    if(s.own.some((o,i)=>o===s.who&&s.ob[i]==='cap'))break}
+  if(!s.own.some((o,i)=>o===0&&s.ob[i]==='cap'))return s.over='lost';
+  if(s.who===0&&cleared(s))return s.over=s.stage<STAGES?'clear':'won';
+  if(s.who===0&&!s.pact&&s.stage>1&&rivals(s).length>1&&count(s,0)>s.base+(s.goal-s.base)*.35){s.pact=true;s.ev.push(['pact'])}
+  income(s,s.who);
+}
+/* how much of realm s.own[j] would lose its capital if j fell */
+function cutGain(s,j){const o=s.own[j],nb=NB[j].filter(k=>s.own[k]===o);if(nb.length<2)return 0;let gain=0;const seen=new Set([j]);
+  for(const a of nb){if(seen.has(a))continue;const g=[a];seen.add(a);let cap=false,v=0;for(let h=0;h<g.length;h++){const k=g[h];if(s.ob[k]==='cap')cap=true;v+=.3+(s.un[k]?s.un[k].l*1.5:0)+(s.ob[k]==='farm'?1:0);for(const e of NB[k])if(s.own[e]===o&&!seen.has(e)){seen.add(e);g.push(e)}}if(!cap)gain+=v}
+  return gain}
+/* one turn in the style h, one action per yield */
+function*play(s,h){
+  const w=s.who,size=[0,1,2,3].map(k=>count(s,k)),weak=[0,1,2,3].filter(k=>k!==w&&size[k]).sort((a,b)=>size[a]-size[b])[0];
+  const val=(j,l)=>{const o=s.own[j];let v;if(o<0)v=2.8+(s.sp[j]?3:0)-(isTree(s.ob[j])?.8:0);
+    else{v=3.4+({cap:8,farm:4,tower:3.5,fort:5}[s.ob[j]]||0)+(s.un[j]?s.un[j].l*3:0)+(s.sp[j]?2.5:0);if(h.cut)v+=Math.min(12,cutGain(s,j)*1.6*h.cut);if(h.weak)v*=o===weak?1.5:.7;v*=h.att;if(s.pact&&w)v*=o===0?1.25:.2}
+    return v+NB[j].filter(k=>s.own[k]===w).length*.35-(l-Math.min(l,guard(s,j)+1))*.8+rnd(s)*.6};
+  /* steps to the border, for idle units */
+  const F=new Map(),q=[];for(let i=0;i<N;i++)if(s.own[i]===w&&NB[i].some(j=>s.own[j]>-2&&s.own[j]!==w)){F.set(i,NB[i].some(j=>s.own[j]>=0&&s.own[j]!==w)?0:1);q.push(i)}
+  for(let k=0;k<q.length;k++)for(const j of NB[q[k]])if(s.own[j]===w&&!F.has(j)){F.set(j,F.get(q[k])+1);q.push(j)}
+  for(let z=0;z<220;z++){const i=s.un.findIndex((u,i)=>u&&!u.m&&s.own[i]===w);if(i<0)break;
+    let b=-1,bv=0,take=false,pal=-1;const t=targets(s,i),l=s.un[i].l;
+    for(const[j,k]of t){let v;if(k==='take')v=val(j,l);else if(s.un[j]){if(!s.un[j].m)pal=j;continue}else if(isTree(s.ob[j]))v=2.2;else v=.9-Math.min(9,F.get(j)??9)*.08;if(v>bv){bv=v;b=j;take=k==='take'}}
+    if(!take&&pal>=0&&l<3&&rnd(s)<h.merge){const L=l+s.un[pal].l,m=money(s,region(s,i));
+      if(m.net-(UP[L]-UP[l]-UP[s.un[pal].l])>=0&&move(s,i,pal)){yield;continue}}
+    if(b<0||!move(s,i,b)){s.un[i].m=true;s.un[i].r=0;continue}yield}
+  for(const r0 of regions(s,w))for(let z=0,at=r0[0];z<24;z++){if(s.own[at]!==w)break;const c=capOf(s,at);if(c<0)break;
+    const r=region(s,c),m=money(s,r),g=s.gold[c];let act=null,bv=1;
+    for(let l=1;l<=4;l++){if(g<l*10||g-l*10+(m.net-UP[l]+1)*h.hor<0)continue;for(const[j,k]of buyTargets(s,c,l))if(k==='take'){const v=val(j,l)-l*.5;if(v>bv){bv=v;act=()=>buyUnit(s,c,l,j)}}else if(l===1&&isTree(s.ob[j])&&2>bv){bv=2;act=()=>buyUnit(s,c,1,j)}}
+    const f=farmSpots(s,c),out=i=>NB[i].filter(j=>s.own[j]!==w).length;if(f.length&&g>=farmCost(s,c)&&m.farms<r.length*h.farm&&h.fw+rnd(s)>bv){bv=h.fw;const i=f.sort((a,b)=>out(a)-out(b))[0];act=()=>build(s,c,'farm',i)}
+    if(h.tow&&g>=15&&m.net>=3){const fort=g>=35&&m.net>=12,ts=towerSpots(s,c,fort).map(i=>[NB[i].filter(j=>s.own[j]===w&&guard(s,j)<2&&NB[j].some(e=>s.own[e]>=0&&s.own[e]!==w)).length+(guard(s,i)<2?1:0)+rnd(s)*.1,i]).sort((a,b)=>b[0]-a[0])[0];
+      if(ts&&ts[0]>=2&&(2.4+ts[0]*.8)*h.tow>bv)act=()=>build(s,c,fort?'fort':'tower',ts[1])}
+    if(!act||!act())break;yield}
+}
+
+/* ---------- thinking: no extra gold, just looking ahead ---------- */
+function worth(s,w){                                             // how good is it to be realm w right now
+  let v=0;for(const r of regions(s,w)){if(r.length<2){v+=.4;continue}const c=r.find(i=>s.ob[i]==='cap'),m=money(s,r),g=s.gold[c]||0;let army=0;for(const i of r)if(s.un[i])army+=[0,5,11,17,23][s.un[i].l];
+    const turns=m.net<0?g/-m.net:99;v+=r.length*1.3+Math.max(-15,m.net)*1.1+Math.min(g,80)*.12+army*(turns<1?0:turns<3?.5:1)*.55}
+  return v}
+const REPLY=[{...CH.slicer,hor:3},{...CH.raider,hor:2,cut:1},{...CH.builder,att:1,hor:5}];
+const finish=g=>{while(!g.next().done);};
+function*ai(s,think={n:24,deep:2,ms:450}){
+  const w=s.who,base=CH[s.ch[w]]||CH.slicer,foes=[0,1,2,3].filter(k=>k!==w&&s.own.includes(k));
+  /* who can hurt me next: the neighbour with the longest shared border, the leader counts more */
+  const lead=foes.slice().sort((a,b)=>count(s,b)-count(s,a))[0],touch=k=>{let n=0;for(let i=0;i<N;i++)if(s.own[i]===w)for(const j of NB[i])if(s.own[j]===k)n++;return n*(k===lead?1.5:1)};
+  const near=foes.map(k=>[touch(k),k]).sort((a,b)=>b[0]-a[0])[0],reply=near&&near[0]>0?near[1]:-1,t0=performance.now();
+  let best=null,bv=-1e9;
+  for(let k=0;k<think.n;k++){
+    if(k>2&&performance.now()-t0>think.ms)break;
+    const j=a=>a*(.6+rnd(s)*.9),h={...base,att:j(base.att),tow:j(Math.max(.4,base.tow)),hor:1+rnd(s)*7,farm:Math.min(.6,j(base.farm)),fw:base.fw-1.5+rnd(s)*3,merge:rnd(s)*.7,cut:base.cut?1:rnd(s)*.8};
+    if(k===0)Object.assign(h,base);if(k%4===1){h.att*=.5;h.tow*=2.2;h.hor=7}if(k%4===2){h.att*=1.6;h.hor=2;h.tow*=.4}   // his habit, then a careful and a bold plan, then mixes
+    const seed=s.seed,c=clone(s);c.ev=[];finish(play(c,h));
+    /* a plan is only as good as its worst outcome against the replies we try */
+    let v=1e9;for(let q=0;q<(think.replies||1);q++){const e=clone(c),R=REPLY[q];
+      if(reply>=0){e.who=reply;income(e,reply);finish(play(e,R))}e.who=w;income(e,w);
+      for(let d=1;d<(think.deep||1);d++){finish(play(e,{...base,hor:3}));if(reply>=0){e.who=reply;income(e,reply);finish(play(e,R))}e.who=w;income(e,w)}
+      let u=worth(e,w)*1.1;for(const f of foes)u-=worth(e,f)*(f===lead?.55:.25);if(!e.own.some((o,i)=>o===w&&e.ob[i]==='cap'))u-=500;
+      v=Math.min(v,u);if(v<=bv)break}                               // already worse than the best plan: stop here (the idea behind alpha-beta)
+    if(v>bv){bv=v;best={seed,h}}
+    rnd(s);yield'think'}
+  s.seed=best.seed;yield*play(s,best.h)                          // same dice, so the real turn is exactly the planned one
+}
+/*END*/
+</script>
+<script>
+{
+const $=i=>document.getElementById(i),cv=$('c'),g=cv.getContext('2d'),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const SEA='#0b1016',COL=['#eef6f2','#ff6a55','#5b9dff','#b98cff'],SHADE=['#c9d6cf','#d94b38','#3f7fdf','#9466e0'],FREE='#2a343d',GOLD='#ffc93d',WHO=['You','Coral','Blue','Violet'];
+const SP={
+ u1:['...##....','...##....','..####...','.#.##.#..','...##....','..#..#...','..#..#...'],
+ u2:['...##...#','...##...#','..####..#','.#.##.###','...##...#','..#..#..#','..#..#..#'],
+ u3:['..####..#','..#..#..#','..####..#','####.####','###.##..#','####..#..','.##...#..'],
+ u4:['.##...#..','.##..##..','.######.#','..##.####','#######..','.######..','.#.##.#..','.#.#..#..'],
+ cap:['....##...','....###..','....#....','#.#.#.#.#','#########','##.###.##','##.#.#.##','####.####'],
+ farm:['....#....','...###...','..#####..','.#######.','.##.#.##.','.##.#.##.','.#######.'],
+ tower:['#.#.#.#','#######','.##.##.','.##.##.','.#####.','.#####.','#######'],
+ fort:['#.#.#.#.#','#########','.##.#.##.','.#######.','.##.#.##.','.#######.','#########','#########'],
+ tree:['...#...','..###..','.#####.','..###..','.#####.','#######','...#...','...#...'],
+ palm:['.##.##..','#######.','#..##.##','..#.#..#','....#...','....#...','...#....','..###...'],
+ chest:['.#######.','#########','#.......#','####.####','###...###','#########','#########'],
+ grave:['..###..','.#####.','.#.#.#.','.#####.','.#####.','#######']};
+const S0=20,Q=1.7320508,KEY='hexcollapse.run',BEST='hexcollapse.best';
+let s,hist=[],sel=-1,cap=-1,shop='',lvl=1,busy=true,fx=[],shake=0,W=0,H=0,S=20,marks=new Map(),note='',noteT=0,pos=new Map(),seed=Date.now()%1e9,fast=false,thinking=false,rise=null,riseT=0,started=false;
+const cam={x:0,y:0,z:1},want={x:0,y:0,z:1};let zmin=.3;
+const store={get(k){try{return localStorage.getItem(k)}catch{return null}},set(k,v){try{localStorage.setItem(k,v)}catch{}},del(k){try{localStorage.removeItem(k)}catch{}}};
+const save=()=>{if(!s.over)store.set(KEY,JSON.stringify({...s,ev:[]}))};
+const wait=ms=>new Promise(r=>setTimeout(r,fast?Math.min(ms,12):calm?ms/3:ms));
+let ac;const beep=(f,d=.08,type='square',v=.05,to=f,at=0)=>{if(!ac)return;const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime+at;o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+d);a.gain.setValueAtTime(v,t);a.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(a).connect(ac.destination);o.start(t);o.stop(t+d)};
+
+/* ---------- camera ---------- */
+const wxy=i=>{const c=i%C,r=i/C|0;return[(c+(r&1)*.5)*S0*Q,r*1.5*S0]},scr=p=>[(p[0]-cam.x)*cam.z+W/2,(p[1]-cam.y)*cam.z+H/2],xy=i=>scr(wxy(i));
+function fit(jump){let a=1e9,b=1e9,c=-1e9,d=-1e9;for(let i=0;i<N;i++)if(s.own[i]>-2){const[x,y]=wxy(i);a=Math.min(a,x);b=Math.min(b,y);c=Math.max(c,x);d=Math.max(d,y)}
+  const z=Math.min((W-76)/(c-a+S0*2),(H-20)/(d-b+S0*2.3));want.x=(a+c)/2;want.y=(b+d)/2;want.z=Math.min(1.7,z);want.x+=26/want.z;zmin=Math.min(.9,want.z*.85);if(jump)Object.assign(cam,want)}
+function limit(){let L=s?wbox:null;if(L){want.x=Math.max(L[0],Math.min(L[2],want.x));want.y=Math.max(L[1],Math.min(L[3],want.y))}want.z=Math.max(zmin,Math.min(2.6,want.z))}
+let wbox=null;function box(){let a=1e9,b=1e9,c=-1e9,d=-1e9;for(let i=0;i<N;i++)if(s.own[i]>-2){const[x,y]=wxy(i);a=Math.min(a,x);b=Math.min(b,y);c=Math.max(c,x);d=Math.max(d,y)}wbox=[a,b,c,d]}
+function zoom(k,px=W/2,py=H/2,now){const z=Math.max(zmin,Math.min(2.6,want.z*k)),wx=want.x+(px-W/2)/want.z,wy=want.y+(py-H/2)/want.z;want.z=z;want.x=wx-(px-W/2)/z;want.y=wy-(py-H/2)/z;limit();if(now)Object.assign(cam,want)}
+function look(i){const[x,y]=wxy(i);want.x=x;want.y=y;if(want.z<1)want.z=1.15;limit()}
+function size(){const b=cv.getBoundingClientRect(),d=Math.min(2.5,devicePixelRatio||1),first=!W;W=b.width;H=b.height;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);if(s&&first)fit(true)}
+new ResizeObserver(size).observe(cv);
+function hexAt(px,py){const x=(px-W/2)/cam.z+cam.x,y=(py-H/2)/cam.z+cam.y,r0=Math.round(y/(1.5*S0));let b=-1,m=S0*S0;for(let r=r0-1;r<=r0+1;r++)for(let k=-1;k<=1;k++){const c=Math.round(x/(S0*Q)-(r&1)*.5)+k;if(r<0||c<0||r>=RW||c>=C)continue;const[a,e]=wxy(r*C+c),d=(a-x)**2+(e-y)**2;if(d<m){m=d;b=r*C+c}}return b>=0&&s.own[b]>-2?b:-1}
+
+/* ---------- messages and effects ---------- */
+function say(t,d=2.6){note=t;noteT=d;info()}
+const of=w=>w?WHO[w]+"'s":'Your';
+function show(ev,mine){let rings=0;for(const e of ev){const[k,i]=e;
+  if(k==='take'){fx.push({k,i,l:.3,c:COL[e[2]]});beep(mine?420:260,.05,'square',.03)}
+  if(k==='kill'){fx.push({k:'pop',i,l:.5});beep(180,.15,'sawtooth',.06,60);shake=Math.max(shake,4)}
+  if(k==='chop'&&mine){fx.push({k:'txt',i,l:.8,t:'+3'});beep(600,.08,'triangle',.08,900)}
+  if(k==='chest'&&!e[2]){fx.push({k:'txt',i,l:1.1,t:'+15'});beep(700,.25,'square',.06,1400)}
+  if(k==='shot'){fx.push({k:'line',i,j:e[2],l:.6},{k:'pop',i,l:.6});beep(1100,.12,'square',.05,300)}
+  if(k==='join'){i.forEach(j=>fx.push({k:'ring',i:j,l:.6}));beep(400,.3,'square',.07,900);say(`${i.length} starving unit${i.length>1?'s':''} joined you!`,3)}
+  if(k==='pact'){shake=8;beep(200,.6,'sawtooth',.09,140);say('The rivals form a pact against you!',4)}
+  if(k==='merge')beep(400,.12,'square',.05,800);if(k==='build')beep(330,.08,'triangle',.1,440);
+  if(k==='ring'&&e[3]>1){fx.push({k:'ring',i,l:.6});if(!e[2]){say(`Encircled! ${e[3]} hexes at once`);[0,4,7].forEach((n,q)=>beep(440*2**(n/12),.12,'square',.05,undefined,q*.06))}}
+  if(k==='loot'){fx.push({k:'ring',i,l:.6});shake=9;beep(500,.3,'square',.07,1500);say(`${of(e[2])} capital has fallen!${e[3]?` ${e[3]} gold taken`:''}`)}
+  if(k==='cut'&&e[3]){fx.push({k:'ring',i,l:.6});shake=7;beep(900,.3,'square',.07,200);say(`${e[2]?WHO[e[2]]+' is':'You are'} cut in two! ${e[3]} unit${e[3]>1?'s have':' has'} no gold`)}
+  if(k==='starve'){i.forEach((j,n)=>fx.push({k:'pop',i:j,l:.6,w:n*.06}));shake=Math.min(12,6+i.length);beep(300,.7,'sawtooth',.1,40);say(`${of(e[2])} army starved: ${i.length} unit${i.length>1?'s':''} lost`,3.2)}}
+  ev.length=0}
+const ready=()=>{const o=[];for(let i=0;i<N;i++){const u=s.un[i];if(u&&!u.m&&!u.z&&u.go==null&&s.own[i]===0)o.push(i)}return o};
+/* ---------- marching orders: u.go is where a unit walks to, over as many turns as it takes ---------- */
+function steps(dest){const D=new Map([[dest,0]]),q=[dest];for(let h=0;h<q.length;h++)for(const j of NB[q[h]])if(s.own[j]===0&&!D.has(j)){D.set(j,D.get(q[h])+1);q.push(j)}return D}
+function advance(i){const u=s.un[i];if(!u||u.go==null||u.m)return;const dest=u.go,D=steps(dest),t=targets(s,i),d0=D.get(i);let b=-1;
+  if(t.has(dest))b=dest;else if(d0!=null){let m=d0;for(const[j,k]of t)if(k==='go'&&!s.un[j]&&D.has(j)&&D.get(j)<m){m=D.get(j);b=j}}
+  if(b<0){delete u.go;return}
+  move(s,i,b);pos.set(b,wxy(i));const v=s.un[b];if(v&&(b===dest||D.get(b)===1&&(s.own[dest]!==0||!canStand(s,dest,v.l))))delete v.go}
+function order(i,dest){const D=steps(dest);if(!D.has(i))return false;const n=Math.ceil(D.get(i)/range(s));act(()=>{delete s.un[i].z;s.un[i].go=dest;advance(i);return true});beep(500,.1,'square',.04,750);if(n>1)say(`On its way: ${n} turns`,1.8);return true}
+function sendAll(dest){const D=steps(dest),us=ready().filter(i=>D.has(i)).sort((a,b)=>D.get(a)-D.get(b));if(!us.length)return say('Nobody can get there',1.5);
+  const spots=[...D.keys()].filter(j=>s.own[j]===0&&!s.un[j]&&(!s.ob[j]||s.ob[j]==='grave'));let n=0;
+  act(()=>{us.forEach((i,k)=>{if(spots[k]==null)return;if(D.get(spots[k])>=D.get(i))return;s.un[i].go=spots[k];n++;advance(i)});return n>0});say(n?`${n} unit${n>1?'s':''} on the way`:'They are already there',1.8)}
+let group=false;
+function hud(){const L=land(s),mine=count(s,0);for(let w=0;w<P;w++)$('b'+w).style.width=count(s,w)/L*100+'%';$('mark').style.left=s.goal/L*100+'%';$('turn').textContent=`Map ${s.stage}: ${mine}/${s.goal}`;
+  if(cap<0||s.own[cap]!==0||s.ob[cap]!=='cap'){const r=regions(s,0).filter(r=>r.length>1).sort((a,b)=>b.length-a.length)[0];cap=r?r.find(i=>s.ob[i]==='cap'):-1}
+  const m=cap>=0?money(s,region(s,cap)):{net:0},G=cap>=0?s.gold[cap]:0;$('gold').innerHTML=cap<0?'':`${G} gold <span style="color:${m.net<0?'#ff6a55':'inherit'}">${m.net<0?'':'+'}${m.net}</span>`;
+  const fc=cap>=0?farmCost(s,cap):12,fort=shop==='fort';
+  $('unit').innerHTML=`${NAME[lvl]}<small>${unitCost(s,0,lvl)} gold, ${UP[lvl]} upkeep</small>`;$('farm').innerHTML=`Farm<small>${fc} gold, earns ${4}</small>`;$('tower').innerHTML=`${fort?'Fort':'Tower'}<small>${fort?'35 gold, 6 upkeep':`${towerCost(s,0)} gold, 1 upkeep`}</small>`;
+  $('unit').className=shop==='unit'?'on':'';$('farm').className=shop==='farm'?'on':'';$('tower').className=shop==='tower'||fort?'on':'';
+  for(const b of['unit','farm','tower','end'])$(b).disabled=busy;$('undo').disabled=busy||!hist.length;{const n=busy?0:ready().length;$('next').hidden=!n;$('all').hidden=n<2;$('next').textContent=n>1?`Next unit (${n})`:'Next unit';if(n<2)group=false;$('all').className=group?'on':''}info()}
+function info(){let t='';if(noteT>0)t='<b>'+note+'</b>';else if(!s||s.over)t='';else if(busy)t=s.who?`${WHO[s.who]} ${CH[s.ch[s.who]].n} ${thinking?'is thinking':'is moving'}. Tap to speed up`:'';
+  else{const m=cap>=0?money(s,region(s,cap)):null,G=cap>=0?s.gold[cap]:0;
+    if(m&&m.net<0&&G+m.net<0)t='<b>You go broke next turn and your army starves</b>';else if(group)t='Tap where everyone should go';else if(shop==='unit')t='Tap a marked hex. Tap the button again for a stronger unit';else if(shop)t=marks.size?'Tap a marked hex to build':'No room to build that here';
+    else if(sel>=0)t=s.un[sel].r?`Nobody guards this! Walk on: ${(has(s,0,'march')?7:4)-s.un[sel].r} more`:NAME[s.un[sel].l]+': tap where to go, near or far'+([...marks.values()].includes('more')?'. Arrows: it can walk on':'');else t=ready().length?'Hopping units can still move':'Buy something, or end your turn'}
+  $('info').innerHTML=t}
+
+/* ---------- choosing and acting ---------- */
+function remark(){marks=new Map();if(cap<0)return;const G=s.gold[cap];
+  if(shop==='unit'){if(G>=unitCost(s,0,lvl))marks=buyTargets(s,cap,lvl)}else if(shop==='farm'){if(G>=farmCost(s,cap))farmSpots(s,cap).forEach(i=>marks.set(i,'go'))}else if(shop){if(G>=(shop==='fort'?35:towerCost(s,0)))towerSpots(s,cap,shop==='fort').forEach(i=>marks.set(i,'go'))}
+  else if(sel>=0)marks=targets(s,sel);
+  if(sel>=0||shop==='unit')for(const[j,k]of marks)if(k==='take'&&s.own[j]>0&&guard(s,j)===0&&NB[j].some(e=>s.own[e]>0&&guard(s,e)===0)){const c=clone(s);sel>=0?move(c,sel,j):buyUnit(c,cap,lvl,j);if(c.un[j]&&!c.un[j].m)marks.set(j,'more')}}
+function clear(){sel=-1;shop='';marks=new Map()}
+function act(f){const b=clone(s);if(!f())return false;hist.push(b);if(hist.length>60)hist.shift();show(s.ev,true);save();return true}
+function tap(i){
+  if(busy)return;if(i<0){group=false;clear();return hud()}
+  if(group){group=false;clear();sendAll(i);return hud()}
+  if(sel>=0&&i===sel&&!s.un[i].r){act(()=>{s.un[i].z=1;delete s.un[i].go;return true});clear();say('Stays here until you tap it again',1.6);return hud()}
+  if(sel>=0&&!marks.has(i)&&!s.un[sel].r&&!(s.own[i]===0&&s.un[i])){const from=sel;clear();if(order(from,i))return hud()}
+  if(marks.has(i)){
+    if(shop==='unit'){act(()=>buyUnit(s,cap,lvl,i));if(cap<0||(s.gold[cap]||0)<unitCost(s,0,lvl))shop=''}
+    else if(shop){act(()=>build(s,cap,shop,i));shop=''}
+    else{const from=sel;act(()=>{delete s.un[from].go;return move(s,from,i)});pos.set(i,wxy(from));sel=s.un[i]&&!s.un[i].m?i:-1}
+    remark();hud();remark();if(!rivals(s).length)done();return}
+  clear();const o=s.own[i];
+  if(o===0){const c=capOf(s,i);if(c>=0)cap=c;if(s.un[i]&&!s.un[i].m){sel=i;delete s.un[i].z;beep(520,.04)}else if(s.un[i]&&s.un[i].go!=null)say('Still walking. It goes on next turn',1.6)}
+  else if(o>0){const c=capOf(s,i);if(c>=0){const r=region(s,c),m=money(s,r);say(`${WHO[o]} ${CH[s.ch[o]].n}: ${r.length} hexes, ${s.gold[c]} gold, ${m.net<0?'':'+'}${m.net} a turn. It ${CH[s.ch[o]].d}`,5)}}
+  else if(s.sp[i])say(s.sp[i]==='vein'?'Gold vein: earns 5 gold a turn':'Chest: 15 gold for whoever takes it',2.5);
+  remark();hud()}
+/* one finger pans, two fingers zoom, a short touch taps */
+const pt=new Map();let moved=false,gap=0;
+const loc=e=>{const b=cv.getBoundingClientRect();return[e.clientX-b.left,e.clientY-b.top]};
+cv.addEventListener('pointerdown',e=>{if(busy)fast=true;if(!pt.size)moved=false;pt.set(e.pointerId,[...loc(e),...loc(e)]);try{cv.setPointerCapture(e.pointerId)}catch{}if(pt.size===2){moved=true;const[a,b]=[...pt.values()];gap=Math.hypot(a[0]-b[0],a[1]-b[1])}});
+cv.addEventListener('pointermove',e=>{const p=pt.get(e.pointerId);if(!p)return;const[x,y]=loc(e),dx=x-p[0],dy=y-p[1];
+  if(!moved&&Math.hypot(x-p[2],y-p[3])<9)return;moved=true;p[0]=x;p[1]=y;const n=pt.size;want.x-=dx/cam.z/n;want.y-=dy/cam.z/n;
+  if(n===2){const[a,b]=[...pt.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(gap>0&&d>0){want.z=cam.z;zoom(d/gap,(a[0]+b[0])/2,(a[1]+b[1])/2)}gap=d}limit();Object.assign(cam,want)});
+cv.addEventListener('pointerup',e=>{if(!pt.delete(e.pointerId))return;if(!moved&&!pt.size)tap(hexAt(...loc(e)))});
+cv.addEventListener('pointercancel',e=>pt.delete(e.pointerId));
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(Math.exp(-e.deltaY*.0015),...loc(e),true)},{passive:false});
+$('zin').onclick=()=>zoom(1.4);$('zout').onclick=()=>zoom(1/1.4);$('fit').onclick=()=>fit();
+$('all').onclick=()=>{if(busy)return;clear();group=!group;hud()};
+$('next').onclick=()=>{const r=ready();if(!r.length||busy)return;const i=r.find(i=>i>sel)??r[0];clear();sel=i;const c=capOf(s,i);if(c>=0)cap=c;look(i);remark();hud()};
+function pick(k){if(busy||cap<0)return;sel=-1;if(k==='unit'){if(shop==='unit')lvl=lvl%4+1;else lvl=1;shop='unit'}else if(k==='farm')shop=shop==='farm'?'':'farm';else shop=shop==='tower'?'fort':shop==='fort'?'':'tower';
+  noteT=0;remark();const p=shop==='unit'?unitCost(s,0,lvl):shop==='farm'?farmCost(s,cap):shop==='fort'?35:shop?towerCost(s,0):0;if(p>s.gold[cap])say('Not enough gold for that',1.4);hud()}
+for(const k of['unit','farm','tower'])$(k).onclick=()=>pick(k);
+$('undo').onclick=()=>{if(busy||!hist.length)return;s=hist.pop();clear();pos.clear();noteT=0;save();hud()};
+$('end').onclick=async()=>{if(busy)return;busy=true;fast=false;clear();hist=[];noteT=0;const game=s;
+  do{endTurn(s);show(s.ev);hud();if(s.over||s.who===0)break;
+    await wait(noteT>0?800:200);let n=0;const T={n:24,deep:2,ms:s.stage>2?220:400};thinking=!s.opt.easy;info();for(const a of s.opt.easy?play(s,CH[s.ch[s.who]]):ai(s,T)){if(fast)T.ms=120;if(a==='think'){await new Promise(r=>setTimeout(r));if(s!==game)return;continue}if(thinking){thinking=false;info()}const big=s.ev.some(e=>e[0]==='cut'&&e[3]&&!e[2]||e[0]==='loot');show(s.ev);hud();n++;await wait(big?800:n>22?4:Math.max(12,150-n*9))}if(s!==game)return
+  }while(s.who!==0);
+  if(!s.over)for(let i=0;i<N;i++)if(s.own[i]===0&&s.un[i]&&s.un[i].go!=null&&!s.un[i].m){advance(i);show(s.ev,true);hud();await wait(45);if(s!==game)return}
+  fast=false;if(s.over){await wait(500);return done()}busy=false;save();hud();if(!rivals(s).length)done()};
+
+/* ---------- the run ---------- */
+const foes=()=>[1,2,3].filter(w=>s.ch[w]).map(w=>`<div class="foe"><i style="background:${COL[w]}"></i><span>${WHO[w]} ${CH[s.ch[w]].n} ${CH[s.ch[w]].d}</span></div>`).join('');
+function done(){busy=true;const won=s.over==='won'||s.over!=='lost'&&s.stage===STAGES;
+  if(s.over!=='lost'&&!won){[0,4,7,12].forEach((n,i)=>beep(440*2**(n/12),.2,'square',.06,undefined,i*.1));
+    const before=s.own.slice(),took=s.round-s.from+1;nextStage(s);s.over='';rise=before;riseT=0;pos.clear();cap=-1;box();fit();hud();busy=true;for(const b of['unit','farm','tower','end'])$(b).disabled=true;$('next').hidden=true;
+    const a=Object.keys(PERK).filter(k=>!s.perk[k]),c=[];while(c.length<3)c.push(a.splice(rnd(s)*a.length|0,1)[0]);
+    return setTimeout(()=>{panel(`Map ${s.stage-1} conquered`,`<p>It took ${took} round${took>1?'s':''}. The sea falls, and there is more land out there:</p>${foes()}<p>The feast left you with 40 gold at most. Pick one power for the rest of your run.</p>`);$('opts').hidden=true;
+      $('go').hidden=true;$('perks').innerHTML=c.map(k=>`<button class="perk" data-k="${k}"><b>${PERK[k][0]}</b>${PERK[k][1]}</button>`).join('')},calm?300:2300)}
+  store.del(KEY);const score=(won?STAGES+1:s.stage)*1000-s.round,b=+store.get(BEST)||0;if(score>b)store.set(BEST,score);
+  if(won)[0,4,7,12,16].forEach((n,i)=>beep(440*2**(n/12),.25,'square',.06,undefined,i*.12));
+  setTimeout(()=>{started=false;panel(won?'The whole sea is yours':'Your realm is gone',`<p>${won?'All four maps':`You reached map ${s.stage} of ${STAGES}`} in ${s.round} rounds.${b&&score>b?' Your best run so far!':''}</p>${Object.keys(s.perk).length?`<p>Powers: ${Object.keys(s.perk).map(k=>PERK[k][0]).join(', ')}</p>`:''}`,'New run')},600)}
+function panel(t,h,go='Play'){$('title').textContent=t;$('text').innerHTML=h;$('perks').innerHTML='';$('go').hidden=false;$('opts').hidden=go==='Continue';$('go').textContent=go;$('fresh').hidden=true;$('panel').hidden=false;$('panel').scrollTop=0}
+$('perks').onclick=e=>{const b=e.target.closest('.perk');if(!b)return;const k=b.dataset.k;s.perk[k]=1;$('panel').hidden=true;$('go').hidden=false;$('perks').innerHTML='';hist=[];clear();busy=false;beep(520,.2,'square',.06,1040);save();hud()};
+const intro=$('text').innerHTML;
+function sound(){try{ac=ac||new AudioContext();ac.resume()}catch{}}
+function begin(run){s=run;hist=[];cap=-1;lvl=1;clear();fx=[];pos.clear();rise=null;noteT=0;busy=false;started=true;box();fit(true);$('panel').hidden=true;save();hud()}
+function fresh(){sound();seed=(seed*48271+11)%2147483647;begin(newRun(seed,{easy:$('oEasy').checked?1:0,vein:$('oVein').checked?1:0}));say(`${WHO[1]} ${CH[s.ch[1]].n} ${CH[s.ch[1]].d}`,5)}
+$('go').onclick=()=>{sound();if(started||$('go').textContent==='Continue'){if(!started)begin(s);$('panel').hidden=true;return}fresh()};
+$('fresh').onclick=fresh;
+$('menu').onclick=()=>{if(busy)return;panel(`Map ${s.stage} of ${STAGES}`,foes()+(Object.keys(s.perk).length?`<p>Your powers: ${Object.keys(s.perk).map(k=>`${PERK[k][0]} (${PERK[k][1].toLowerCase()})`).join(', ')}</p>`:'')+intro,'Continue');$('fresh').hidden=false;$('opts').hidden=false};
+
+/* ---------- drawing ---------- */
+const V=[...Array(6)].map((_,a)=>[Math.cos(Math.PI/3*a+Math.PI/6),Math.sin(Math.PI/3*a+Math.PI/6)]);
+function hex(x,y,k){g.beginPath();for(const[a,b]of V)g.lineTo(x+a*S*k,y+b*S*k);g.closePath()}
+function sprite(k,x,y,col,q=1){const r=SP[k],u=Math.max(.75,Math.round(S*.125*q*4)/4),w=r[0].length,h=r.length;g.fillStyle=col;x=Math.round(x);y=Math.round(y);r.forEach((row,j)=>{for(let i=0;i<w;){if(row[i]!=='#'){i++;continue}let e=i;while(row[e]==='#')e++;g.fillRect(x+(i-w/2)*u,y+(j-h/2)*u,(e-i)*u+.3,u+.3);i=e}})}
+function coin(x,y,r){g.fillStyle=SEA;g.beginPath();g.arc(x,y,r*1.28,0,7);g.fill();g.fillStyle=GOLD;g.beginPath();g.arc(x,y,r,0,7);g.fill();g.fillStyle=SEA;g.fillRect(x-r*.18,y-r*.5,r*.36,r)}
+let prev=0;function draw(ms){
+  const dt=Math.min(.05,(ms-prev)/1000||0),T=ms/1000;prev=ms;requestAnimationFrame(draw);if(noteT>0&&(noteT-=dt)<=0)info();if(!s||!W)return;
+  const e=calm?1:1-Math.exp(-dt*(rise?3:12));for(const k of['x','y','z'])cam[k]+=(want[k]-cam[k])*e;S=S0*cam.z;
+  if(rise&&(riseT+=dt)>2.4)rise=null;
+  shake=Math.max(0,shake-dt*30);g.save();g.clearRect(0,0,W,H);if(shake&&!calm)g.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+  const vis=[];for(let i=0;i<N;i++)if(s.own[i]>-2){const[x,y]=xy(i);if(x<-S||y<-S||x>W+S||y>H+S)continue;let k=1;if(rise&&rise[i]===-2&&!calm){const[a,b]=wxy(i);k=Math.max(0,Math.min(1,(riseT-.3-Math.hypot(a-cam.x,b-cam.y)/900)*3));if(!k)continue}vis.push([i,x,y,k])}
+  g.fillStyle='#000';for(const[,x,y,k]of vis){hex(x,y+S*.16,.97*k);g.fill()}
+  for(const[i,x,y,k]of vis){const o=s.own[i];hex(x,y,.96*k);g.fillStyle=o<0?FREE:COL[o];g.fill();if(o>=0){const q=S*.96*k;g.beginPath();g.moveTo(x+q*.866,y+q*.5);g.lineTo(x,y+q);g.lineTo(x-q*.866,y+q*.5);g.closePath();g.fillStyle=SHADE[o];g.fill()}}
+  for(const f of fx)if(f.k==='take'){const[x,y]=xy(f.i);hex(x,y,.96+f.l*1.6);g.strokeStyle=f.c;g.lineWidth=3;g.stroke()}
+  for(const[i,x,y,k]of vis){if(k<1)continue;const o=s.own[i],b=s.ob[i];if(b)sprite(b,x,y-S*.06,o<0?(b==='palm'?'#7fb39a':'#8fa39a'):SEA);
+    if(s.sp[i]==='vein')s.un[i]||b?coin(x-S*.5,y+S*.42,S*.2):coin(x,y,S*.4);if(s.sp[i]==='chest')sprite('chest',x,y,GOLD)}
+  if(!busy)for(const[i,k]of marks){const[x,y]=xy(i);if(x<-S||y<-S||x>W+S||y>H+S)continue;
+    if(k==='more'){g.strokeStyle=SEA;g.lineWidth=3;hex(x,y,.8);g.stroke();
+      if(!s.un[i]&&!s.ob[i]){g.lineWidth=S*.17;const b=calm?0:(T*1.5%1-.5)*S*.2;g.beginPath();for(const a of[-.28,.12]){g.moveTo(x+a*S+b-S*.08,y-S*.3);g.lineTo(x+a*S+b+S*.2,y);g.lineTo(x+a*S+b-S*.08,y+S*.3)}g.stroke()}}
+    else if(k==='take'){hex(x,y,.8);g.strokeStyle=s.own[i]<0?COL[0]:SEA;g.lineWidth=3;g.stroke()}else{g.fillStyle=s.un[i]?SEA:'#0b101688';g.beginPath();g.arc(x+(s.un[i]?S*.6:0),y+(s.un[i]?-S*.4:0),S*.15,0,7);g.fill()}}
+  for(const[i,x,y]of vis){const u=s.un[i];if(!u)continue;const t=wxy(i);let p=pos.get(i);if(p){const q=1-Math.exp(-dt*18);p[0]+=(t[0]-p[0])*q;p[1]+=(t[1]-p[1])*q;if(Math.hypot(p[0]-t[0],p[1]-t[1])<.5)pos.delete(i)}else p=t;p=scr(p);
+    const hop=s.who===0&&!busy&&s.own[i]===0&&!u.m&&!u.z&&u.go==null;sprite('u'+u.l,p[0],p[1]-(hop&&!calm?Math.abs(Math.sin(T*5+i))*S*.22:0),SEA);
+    if(u.r&&!u.m){const a=p[0]+S*.62,b=p[1]-S*.62;g.fillStyle=SEA;g.beginPath();g.arc(a,b,S*.42,0,7);g.fill();g.fillStyle=COL[0];g.font=`700 ${S*.62}px "Pixelify Sans",monospace`;g.textAlign='center';g.textBaseline='middle';g.fillText((has(s,0,'march')?7:4)-u.r,a,b+1)}
+    if(u.z&&s.own[i]===0){g.fillStyle=SEA;g.font=`700 ${S*.6}px "Pixelify Sans",monospace`;g.textAlign='center';g.textBaseline='middle';g.fillText('z',p[0]+S*.6,p[1]-S*.4)}
+    if(i===sel){hex(x,y,.86);g.strokeStyle=SEA;g.lineWidth=3;g.stroke()}}
+  if(!busy)for(let i=0;i<N;i++){const u=s.un[i];if(!u||u.go==null||s.own[i]!==0)continue;const a=xy(i),b=xy(u.go);   // marching orders
+    for(const[c,w]of[[SEA,5],[GOLD,2.5]]){g.strokeStyle=c;g.lineWidth=w;g.setLineDash([6,6]);g.lineDashOffset=calm?0:-T*14;g.beginPath();g.moveTo(...a);g.lineTo(...b);g.stroke()}g.setLineDash([]);
+    g.fillStyle=SEA;g.fillRect(b[0]-2,b[1]-S*.8,4,S*1.1);g.fillStyle=GOLD;g.strokeStyle=SEA;g.lineWidth=2;g.beginPath();g.moveTo(b[0]+2,b[1]-S*.8);g.lineTo(b[0]+S*.65,b[1]-S*.52);g.lineTo(b[0]+2,b[1]-S*.25);g.closePath();g.fill();g.stroke()}
+  for(const f of fx){if(f.w>0){f.w-=dt;continue}f.l-=dt;const[x,y]=xy(f.i);if(f.l<=0)continue;
+    if(f.k==='line'){g.strokeStyle=GOLD;g.lineWidth=3;g.beginPath();g.moveTo(...xy(f.j));g.lineTo(x,y);g.stroke()}
+    if(f.k==='pop'){const q=1-f.l/.6;g.fillStyle=SEA;for(let k=0;k<10;k++){const a=k*.63;g.fillRect(x+Math.cos(a)*S*q*1.5-3,y+Math.sin(a)*S*q*1.5-3,6,6)}}
+    if(f.k==='txt'){g.font=`700 ${Math.max(18,S*.9)}px "Pixelify Sans",monospace`;g.textAlign='center';g.textBaseline='middle';g.lineWidth=5;g.strokeStyle=SEA;g.lineJoin='round';const Y=y-S*(1.4-f.l);g.strokeText(f.t,x,Y);g.fillStyle=GOLD;g.fillText(f.t,x,Y)}
+    if(f.k==='ring'){const q=1-f.l/.6;g.strokeStyle=COL[0];g.lineWidth=S*.5*(1-q)+1;g.beginPath();g.arc(x,y,S*4*q,0,7);g.stroke()}}
+  fx=fx.filter(f=>f.l>0);g.restore()}
+{let old=null;try{old=JSON.parse(store.get(KEY))}catch{}
+  if(old&&old.v===3&&old.own&&old.own.length===N&&!old.over&&old.who===0){s=old;s.ev=[];$('title').textContent='Welcome back';$('text').innerHTML=`<p>Your run is saved: map ${s.stage} of ${STAGES}, round ${s.round}.</p>`+foes();$('go').textContent='Continue';$('fresh').hidden=false}
+  else s=newRun(77)}
+box();if(W)fit(true);hud();requestAnimationFrame(draw);
+window.game={get s(){return s},get busy(){return busy},xy,cam,want,get cap(){return cap},done,steps,get marks(){return marks}};
+}
+</script>
+</body>
+</html>

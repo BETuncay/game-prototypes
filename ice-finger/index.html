@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ice finger prototype</title>
+<meta name="claude:search" content="A one-bit black and white arcade game prototype set on the sea floor. The player steers and dashes a crab with one thumb or the keyboard and draws loops that catch swarms of jellyfish. Each loop also clears every enemy on captured ground, bombs and puffers cause chain reactions that spread it, combos multiply XP, and level-ups stack upgrades while ice stalactites fall. Mixes a survivors-like with a Qix or paper.io style line drawing game.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;700&display=swap">
+<style>
+[hidden]{display:none!important}
+/* Strict two colours: deep sea and ice. Same in both themes. */
+:root{color-scheme:dark;--sea:#0b1016;--ice:#eef6f2}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--sea);color:var(--ice);font:17px/1.4 "Pixelify Sans",ui-monospace,monospace;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+#c{position:fixed;inset:0;width:100%;height:100%;image-rendering:pixelated;touch-action:none}
+#hud{position:fixed;top:0;left:0;right:0;display:flex;gap:8px;justify-content:space-between;padding:8px 12px;pointer-events:none;font-size:18px;font-weight:700}
+#hud span{background:var(--sea);padding:2px 8px}
+#msg{position:fixed;top:21%;left:0;right:0;text-align:center;pointer-events:none;font-size:34px;font-weight:700;line-height:1.1}
+#msg b{background:var(--sea);padding:4px 14px;display:inline-block}
+#panel{position:fixed;inset:0;display:grid;place-items:center;padding:16px;overflow:auto}
+#panel[hidden]{display:none}
+#box{background:var(--sea);border:4px solid var(--ice);padding:20px;width:min(100%,400px)}
+h1{margin:0 0 10px;font-size:38px;line-height:1.05}
+#text p{margin:0 0 8px}
+fieldset{border:0;border-top:2px dashed var(--ice);margin:14px 0 0;padding:10px 0 0;display:grid;grid-template-columns:1fr 1fr}
+label{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+input{appearance:none;width:22px;height:22px;margin:0;border:3px solid var(--ice);flex:none;cursor:pointer}
+input:checked{background:var(--ice);box-shadow:inset 0 0 0 3px var(--sea)}
+button{font:inherit;font-size:24px;font-weight:700;width:100%;min-height:54px;margin-top:10px;border:0;background:var(--ice);color:var(--sea);cursor:pointer}
+:focus-visible{outline:3px dashed var(--ice);outline-offset:4px}
+#xp{position:fixed;top:44px;left:12px;right:12px;height:8px;border:2px solid var(--ice);background:var(--sea);pointer-events:none}
+#xp i{display:block;height:100%;width:0;background:var(--ice)}
+#dash{position:fixed;right:18px;bottom:calc(26px + env(safe-area-inset-bottom,0px));width:92px;height:92px;min-height:0;margin:0;font-size:20px;line-height:1.15;background:var(--sea);color:var(--ice);border:4px solid var(--ice);touch-action:none}
+#dash.on{background:var(--ice);color:var(--sea)}
+#dash[hidden],#pick[hidden]{display:none}
+#pick{position:fixed;inset:0;display:grid;place-items:center;padding:16px;overflow:auto}
+#pick>div{width:min(100%,400px);background:var(--sea);border:4px solid var(--ice);padding:16px}
+#pick h2{margin:0;font-size:30px;line-height:1.1}
+#pick button{text-align:left;padding:10px 14px;font-size:17px;font-weight:400;line-height:1.3}
+#pick button b{display:flex;justify-content:space-between;font-size:22px}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="hp">♥♥♥</span><span id="clock">4:00</span><span id="combo" hidden></span><span id="kills">0 caught</span></div>
+<div id="xp"><i id="bar"></i></div>
+<button id="dash" hidden>Dash</button>
+<div id="msg" aria-live="polite"></div>
+<div id="pick" hidden><div><h2 id="lvl">Level 2</h2><div id="cards"></div></div></div>
+<div id="panel"><div id="box">
+  <h1 id="title">Ice finger</h1>
+  <div id="text">
+    <p>Drag to steer, tap to dash. Or WASD and Space.</p>
+    <p>Cross your own line to close a loop. Everything inside is caught, and so is everything standing on your white ground.</p>
+    <p>Loop fast to build a combo. Loop bombs, pearls and lures too. Puffers burst in chains, and every explosion grows your ground.</p>
+    <p>Scissors light your line like a fuse: close a loop before it reaches you. Ice falls where you are, so lead the swarm under it. Jellyfish chew your border.</p>
+  </div>
+  <fieldset>
+    <label><input type="checkbox" id="oCut" checked>Scissors</label>
+    <label><input type="checkbox" id="oIce" checked>Ice</label>
+    <label><input type="checkbox" id="oBig">Huge swarm</label>
+    <label><input type="checkbox" id="oSnd" checked>Sound</label>
+  </fieldset>
+  <button id="go">Play</button>
+</div></div>
+<script>
+{
+const $=i=>document.getElementById(i), cv=$('c'), cx=cv.getContext('2d');
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+
+/* ---------- tuning: change these to change the feel ---------- */
+const T={
+  time:240, hearts:3,
+  dashTime:.17, dashSpeed:340, dashWait:2.4,   // dash
+  xpFirst:8, xpGrow:9,                          // XP for the first level, extra per level
+  speed:56, homeSpeed:72, iceSpeed:36,       // player, px per second
+  chase:28, chaseGrow:.12, homeSlow:.55,     // jellyfish
+  swarm:12, swarmGrow:.75, swarmMax:240,     // how many are alive
+  cutFrom:20, cutSpeed:44, fuse:25, fuseDelay:.7, // scissors; fuse in cells per second
+  iceFirst:15, iceEvery:11, iceMin:5, warn:2.1, melt:9,
+  lineMax:300, wipeFrom:40, combo:6,          // line cells, loop size that clears your ground, seconds to keep a combo
+  puffFrom:12, puffBlast:32, bombBlast:95, lure:4, paint:.62, chew:1.3    // stalactites, seconds
+};
+const N=170, C=4, W=N*C;                     // world: N x N cells of C pixels
+
+/* ---------- sprites ---------- */
+const spr=(...r)=>{const w=r[0].length,h=r.length,on=[],out=[];
+  const a=(x,y)=>r[y]&&r[y][x]==='#';
+  for(let y=-1;y<=h;y++)for(let x=-1;x<=w;x++){
+    if(a(x,y))on.push([x-(w>>1),y-(h>>1)]);
+    else if(a(x-1,y)||a(x+1,y)||a(x,y-1)||a(x,y+1))out.push([x-(w>>1),y-(h>>1)]);}
+  return{on,out}};
+const S={
+ crab:[spr('##.......##','#.#.....#.#','##..#.#..##','.#.#####.#.','..#######..','.#########.','..#######..','.#.#...#.#.'),
+       spr('##.......##','#.#.....#.#','##..#.#..##','.#.#####.#.','..#######..','.#########.','..#######..','#..#...#..#')],
+ jelly:[spr('..###..','.#####.','##.#.##','#######','#.#.#.#','#.#.#.#'),spr('..###..','.#####.','##.#.##','#######','#.#.#.#','.#.#.#.')],
+ cut:[spr('#.......#','##.....##','.##...##.','..##.##..','...###...','.###.###.','#..#.#..#','#..#.#..#','.##...##.'),
+      spr('...#.#...','...#.#...','...#.#...','...###...','...###...','.###.###.','#..#.#..#','#..#.#..#','.##...##.')],
+ puff:[spr('..#..#..#..','...#####...','#.#######.#','.##.###.##.','.#########.','####...####','.#########.','.#########.','#.#######.#','...#####...','..#..#..#..')],
+ bomb:[spr('......##.','.....#..#','...###...','.#######.','.#.#####.','##.######','#########','.#######.','.#######.','...###...')],
+ pearl:[spr('...###...','.#######.','##.....##','#..###..#','#.#.###.#','#.#####.#','##.###.##','.#######.')],
+ lure:[spr('##.....##','##.....##','.........','##.....##','##.....##','##.....##','.##...##.','.#######.','...###...')],
+ bang:[spr('##','##','##','..','##')]
+};
+
+/* ---------- upgrades: [name, max level, is movement, text per level] ---------- */
+const UP={
+ dash:['Double dash',3,1,l=>`${l+1} dashes stored, faster recharge`],
+ speed:['Fast legs',3,1,l=>`Move ${l*14}% faster everywhere`],
+ spike:['Spiked dash',3,1,l=>['Dashing kills what you hit','Wider dash hit','Huge dash hit'][l-1]],
+ boom:['Big bang',3,0,l=>`Every explosion is ${l*25}% bigger`],
+ skate:['Ice skates',1,1,()=>'Ice makes you faster, not slower'],
+ shock:['Shockwave',3,0,l=>`Captures also blast everything ${['near','around','far around'][l-1]} the edge`],
+ wire:['Live wire',3,0,l=>`Your line zaps up to ${[2,5,10][l-1]} jellyfish a second`],
+ ground:['Hungry ground',3,0,l=>`Your zone eats ${['1 intruder','3 intruders','7 intruders'][l-1]} a second`],
+ strong:['Strong line',2,0,l=>`The first ${l>1?l+' scissors':'scissors'} to touch each line break`],
+ shatter:['Ice friend',2,0,l=>l>1?'Ice kills in double the area':"Ice can't hurt you and kills in a wider area"],
+ heart:['Extra heart',2,0,()=>'One more heart, and heal fully']
+};
+/* ---------- state ---------- */
+let blasts=[],items=[],combo=0,comboT=0,chain=0,chainT=0,lure=null,goneAt,iceEnd;
+let U={},xp=0,level=1,pickT=0,charge=1,dash=0,wire=0,eat=0,armour=0,offer=[];
+const need=()=>Math.round(T.xpFirst+(level-1)*T.xpGrow+(level-1)**2*2.2),u=k=>U[k]|0,maxHearts=()=>T.hearts+u('heart');
+let own,trailAt,fillAt,trail,fuse,fuseWait,p,foes,bits,strikes,ice,grow,t,hearts,safe,kills,best,land,nextIce,nextCut,shake,stop,state='menu',opt={},homeAt,scan,now=0;
+let top3=0;try{top3=+localStorage.getItem('icefinger.best')||0}catch{}
+const I=(x,y)=>y*N+x, cell=v=>Math.max(0,Math.min(N-1,v/C|0)), R=Math.random;
+
+function reset(){
+  blasts=[];items=[];combo=comboT=chain=chainT=0;lure=null;goneAt=new Float32Array(N*N);iceEnd=new Float32Array(N*N);nextPuff=T.puffFrom;
+  U={};xp=0;level=1;pickT=0;charge=1;dash=0;wire=eat=armour=0;$('pick').hidden=true;
+  own=new Uint8Array(N*N);trailAt=new Uint8Array(N*N);fillAt=new Float32Array(N*N);
+  trail=[];fuse=-1;foes=[];bits=[];strikes=[];grow=0;t=0;hearts=T.hearts;safe=1.5;kills=0;best=0;shake=0;stop=0;scan=0;homeAt=null;
+  p={x:W/2,y:W/2,dx:0,dy:0,fx:1,fy:0,step:0,lx:N/2,ly:N/2};
+  for(let y=-8;y<=8;y++)for(let x=-8;x<=8;x++)if(x*x+y*y<=66)own[I(N/2+x,N/2+y)]=1;
+  land=own.reduce((a,b)=>a+b,0);
+  nextIce=T.iceFirst;nextCut=T.cutFrom;
+  opt={cut:$('oCut').checked,ice:$('oIce').checked,big:$('oBig').checked,snd:$('oSnd').checked};
+  for(let i=0;i<9;i++)spawn('jelly',95+R()*30);
+}
+function spawn(kind,d=Math.hypot(vw,vh)/2+15+R()*30){
+  for(let k=0;k<12;k++){const a=R()*6.283,x=p.x+Math.cos(a)*d,y=p.y+Math.sin(a)*d;
+    if(x>6&&y>6&&x<W-6&&y<W-6&&own[I(cell(x),cell(y))]!==1){foes.push({kind,x,y,ph:R()*9,v:.85+R()*.3});return}}
+}
+
+/* ---------- sound ---------- */
+let ac;
+function beep(f,d=.08,type='square',v=.05,to=f,at=0){
+  if(!opt.snd||!ac)return;const o=ac.createOscillator(),g=ac.createGain(),s=ac.currentTime+at;
+  o.type=type;o.frequency.setValueAtTime(f,s);o.frequency.exponentialRampToValueAtTime(to,s+d);
+  g.gain.setValueAtTime(v,s);g.gain.exponentialRampToValueAtTime(.0001,s+d);o.connect(g).connect(ac.destination);o.start(s);o.stop(s+d);
+}
+let msgT=0;function say(s,d=1.1){$('msg').innerHTML='';if(s){const b=document.createElement('b');b.textContent=s;$('msg').append(b)}msgT=d}
+
+/* ---------- rules ---------- */
+function clearTrail(){for(const i of trail)trailAt[i]=0;trail=[];fuse=-1;armour=u('strong')}
+function burst(f,w=0){for(let k=0;k<(bits.length>500?2:7);k++){const a=R()*6.283,v=20+R()*50;bits.push({x:f.x,y:f.y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,l:.5+R()*.4,w})}}
+function gain(v){xp+=v;if(xp>=need()&&!pickT)pickT=.5}
+let nextPuff=0,zap=0;function kill(f,w=0,big=false){
+  if(f.dead)return;f.dead=1;kills++;burst(f,w);gain(1);if(big){chain++;chainT=.55}
+  if(now-zap>.05){zap=now;beep(700+R()*300,.05,'square',.025,200)}
+  if(f.kind==='puff')blast(f.x,f.y,T.puffBlast,w+.1);
+}
+function blast(x,y,r,wait=0){blasts.push({x,y,r:r*(1+u('boom')*.25),w:wait,l:.3})}
+function runBlasts(dt){
+  for(const b of blasts){if(b.w>0){if((b.w-=dt)>0)continue;
+      for(const f of foes)if(Math.hypot(f.x-b.x,f.y-b.y)<b.r+3)kill(f,.03,true);
+      const q=b.r*T.paint/C,X=b.x/C|0,Y=b.y/C|0;                 // every explosion adds ground
+      for(let y=-q|0;y<=q;y++)for(let x=-q|0;x<=q;x++){const A=X+x,B=Y+y;if(A<2||B<2||A>N-3||B>N-3||x*x+y*y>q*q)continue;
+        const i=I(A,B);if(own[i]!==1&&!trailAt[i]){own[i]=1;fillAt[i]=now+.1+Math.hypot(x,y)*.02}}
+      shake=Math.min(9,shake+b.r/16);beep(150+R()*40,.28,'sawtooth',.07,40)}
+    b.l-=dt}
+  blasts=blasts.filter(b=>b.l>0);
+}
+function use(it){
+  if(it.kind==='bomb'){blast(it.x,it.y,T.bombBlast,.12);say('Boom!',.8)}
+  else if(it.kind==='pearl'){gain(Math.ceil(need()*.6));say('Pearl!',.8);beep(880,.2,'triangle',.1,1760)}
+  else{lure={x:it.x,y:it.y,l:T.lure};say('They come! Loop them',1.4);beep(300,.6,'sine',.12,900)}
+}
+function tryDash(){
+  if(state!=='play'||charge<1||dash>0)return;charge--;dash=T.dashTime;safe=Math.max(safe,T.dashTime+.12);beep(180,.16,'triangle',.12,700);
+}
+function openPick(){
+  xp-=need();level++;
+  const all=Object.keys(UP).filter(k=>u(k)<UP[k][1]).sort(()=>R()-.5),mv=all.filter(k=>UP[k][2]);
+  offer=[...new Set([mv[0],...all].filter(Boolean))].slice(0,3).sort(()=>R()-.5);
+  if(!offer.length){hearts=Math.min(maxHearts(),hearts+1);say('Maxed out! +♥',.8);return}
+  state='pick';from=null;p.dx=p.dy=0;for(const k in keys)keys[k]=0;
+  $('lvl').textContent='Level '+level+': pick one';$('cards').innerHTML=offer.map((k,i)=>{const[a,m,,d]=UP[k],l=u(k)+1;
+    return`<button data-i="${i}"><b><span>${a}</span><span>${m>1?'▮'.repeat(l)+'▯'.repeat(m-l):''}</span></b>${d(l)}</button>`}).join('');
+  $('pick').hidden=false;[0,4,7].forEach((n,i)=>beep(440*2**(n/12),.12,'square',.05,undefined,i*.07));
+}
+function choose(i){const k=offer[i];if(state!=='pick'||!k)return;U[k]=u(k)+1;if(k==='heart')hearts=maxHearts();if(k==='dash')charge=1+u('dash');if(k==='strong')armour=u('strong');
+  $('pick').hidden=true;safe=Math.max(safe,.9);state='play';if(xp>=need())pickT=.35}
+$('cards').onclick=e=>{const b=e.target.closest('button');if(b)choose(+b.dataset.i)};
+function hurt(why){
+  if(safe>0)return;hearts--;safe=1.8;shake=6;stop=.09;beep(220,.35,'sawtooth',.09,50);say(why);
+  for(const f of foes){const d=Math.hypot(f.x-p.x,f.y-p.y);if(d<46){const k=(46-d)/(d||1);f.x+=(f.x-p.x)*k;f.y+=(f.y-p.y)*k}}
+  if(hearts<=0)end(false);
+}
+function addTrail(x,y){const i=I(x,y);if(own[i]===1)return;
+  if(trailAt[i]){const k=trail.indexOf(i);if(k<trail.length-8&&k>=fuse)closeLoop(k);return}
+  trailAt[i]=1;trail.push(i);if(trail.length>T.lineMax&&fuse<0)trailAt[trail.shift()]=0}
+function closeLoop(from0=0){
+  const seen=new Uint8Array(N*N),fresh=[],q=new Int32Array(N*N);
+  for(let s=0;s<N*N;s++){
+    if(seen[s]||own[s]===1||trailAt[s])continue;
+    let h=0,e=0,edge=false,touch=false;q[e++]=s;seen[s]=1;
+    while(h<e){const i=q[h++],x=i%N,y=i/N|0;
+      if(!x||!y||x===N-1||y===N-1){edge=true}
+      for(const j of[x?i-1:-1,x<N-1?i+1:-1,y?i-N:-1,y<N-1?i+N:-1]){
+        if(j<0)continue;if(trailAt[j])touch=true;else if(own[j]!==1&&!seen[j]){seen[j]=1;q[e++]=j}}}
+    if(!edge&&touch)for(let k=0;k<e;k++)fresh.push(q[k]);
+  }
+  const inn=new Uint8Array(N*N);for(const i of fresh)inn[i]=1;       // drop loose tails of the line
+  trail.forEach((i,k)=>{if(k>=from0||inn[i-1]||inn[i+1]||inn[i-N]||inn[i+N])fresh.push(i)});
+  const mark=new Uint8Array(N*N),px=cell(p.x),py=cell(p.y);
+  for(const i of fresh){own[i]=1;mark[i]=1;fillAt[i]=now+Math.hypot(i%N-px,(i/N|0)-py)*.007}
+  clearTrail();
+  const wipe=fresh.length>=T.wipeFrom,old=new Uint8Array(N*N);
+  if(wipe)for(let i=0;i<N*N;i++)if(own[i]===1&&!mark[i]){old[i]=1;fillAt[i]=now+.05+Math.hypot(i%N-px,(i/N|0)-py)*.006}
+  const d=1+u('shock')*3;let n=0;
+  for(const f of foes){if(f.dead)continue;const X=cell(f.x),Y=cell(f.y),i=I(X,Y);let hit=mark[i]||old[i];
+    if(!hit&&wipe&&u('shock'))for(let y=Math.max(0,Y-d);y<=Math.min(N-1,Y+d)&&!hit;y++)for(let x=Math.max(0,X-d);x<=Math.min(N-1,X+d);x++)if(mark[I(x,y)]&&(x-X)**2+(y-Y)**2<=d*d){hit=1;break}
+    if(hit){n++;kill(f,Math.hypot(f.x-p.x,f.y-p.y)/C*.007,true)}}
+  for(const it of items)if(mark[I(cell(it.x),cell(it.y))]){it.used=1;use(it)}
+  items=items.filter(i=>!i.used);
+  if(n>=3){combo=Math.min(9,combo+1);comboT=T.combo}
+  if(n){gain(Math.round(n*(n-1)/14*Math.max(1,combo)+n*Math.max(0,combo-1)*.5));
+    for(let k=0;k<Math.min(n,18);k++)beep((220+combo*25)*Math.pow(1.0595,k*1.5),.07,'square',.045,undefined,k*.035);
+    if(n>=5){shake=Math.min(9,2+n/5);stop=Math.min(.16,.04+n*.004)}
+  }else if(wipe)beep(300,.12,'square',.04,520);
+}
+function strike(){
+  const r=Math.min(24,6+t/28+Math.sqrt(land)/9),k=T.warn*T.speed*.45,x=p.x+p.fx*k*R()+(R()-.5)*30,y=p.y+p.fy*k*R()+(R()-.5)*30;
+  strikes.push({x:Math.max(20,Math.min(W-20,x)),y:Math.max(20,Math.min(W-20,y)),r,l:T.warn});beep(900,.25,'triangle',.05,700);
+}
+function impact(s){
+  const gx=s.x/C|0,gy=s.y/C|0,r=s.r;
+  for(let y=-r|0;y<=r;y++)for(let x=-r|0;x<=r;x++){const X=gx+x,Y=gy+y;
+    if(X<0||Y<0||X>=N||Y>=N||Math.hypot(x,y)>r*(.85+R()*.2))continue;own[I(X,Y)]=2;iceEnd[I(X,Y)]=t+T.melt+R()*2}
+  shake=8;beep(120,.5,'sawtooth',.1,35);
+  let n=0;const kr=r*C*(1+u('shatter')*.5)+2;for(const f of foes)if(!f.dead&&Math.hypot(f.x-s.x,f.y-s.y)<kr){n++;kill(f,0,true)}
+  if(n){say('Ice got '+n,.9)}
+  for(let k=0;k<40;k++){const a=R()*6.283,v=30+R()*90;bits.push({x:s.x,y:s.y,vx:Math.cos(a)*v,vy:Math.sin(a)*v,l:.4+R()*.6,w:0})}
+  if(!u('shatter')&&Math.hypot(p.x-s.x,p.y-s.y)<r*C)hurt('Frozen!');
+}
+function end(win){
+  state='over';clearTrail();const rec=kills>top3;if(rec){top3=kills;try{localStorage.setItem('icefinger.best',kills)}catch{}}
+  setTimeout(()=>{$('title').textContent=win?'You outlasted the ice':'The sea took you';
+    $('text').innerHTML=`<p>${kills} caught${rec?', a new record':`, record ${top3}`}</p><p>Biggest chain: ${best}</p><p>Level ${level}${Object.keys(U).length?': '+Object.keys(U).map(k=>UP[k][0]+(U[k]>1?' '+U[k]:'')).join(', '):''}</p><p>Time: ${Math.floor(t/60)}:${String(t%60|0).padStart(2,'0')}</p>`;
+    $('go').textContent='Again';say('');$('panel').hidden=false},win?300:800);
+}
+
+/* ---------- one step ---------- */
+let creep=0;
+function step(dt){
+  t+=dt;safe-=dt;
+  if(pickT>0&&(pickT-=dt)<=0){pickT=0;return openPick()}
+  charge=Math.min(1+u('dash'),charge+dt/(T.dashWait*.78**u('dash')));
+  const c0=own[I(cell(p.x),cell(p.y))],m=Math.hypot(p.dx,p.dy);
+  let v=(c0===1?T.homeSpeed:c0===2?(u('skate')?T.homeSpeed*1.3:T.iceSpeed):T.speed)*(1+u('speed')*.14);
+  if(m>.01){p.fx=p.dx/m;p.fy=p.dy/m}
+  if(dash>0){v=T.dashSpeed;dash-=dt;if(u('spike')){const d=7+u('spike')*5;for(const f of foes)if(!f.dead&&Math.hypot(f.x-p.x,f.y-p.y)<d+4)kill(f)}
+    bits.push({x:p.x,y:p.y,vx:0,vy:0,l:.25,w:0},{x:p.x+R()*8-4,y:p.y+R()*8-4,vx:0,vy:0,l:.3,w:0})}
+  else if(m<=.01)v=0;
+  const parts=Math.max(1,Math.ceil(v*dt/3));  // small steps, so a dash never skips a cell
+  for(let q=0;q<parts;q++){
+    p.x=Math.max(10,Math.min(W-10,p.x+p.fx*v*dt/parts));p.y=Math.max(10,Math.min(W-10,p.y+p.fy*v*dt/parts));
+    const x=cell(p.x),y=cell(p.y);
+    if(x!==p.lx||y!==p.ly){                    // keep the line gap free, also on diagonals
+      if(x!==p.lx&&y!==p.ly&&own[I(x,p.ly)]!==1&&(trail.length||own[I(x,y)]!==1))addTrail(x,p.ly);
+      if(own[I(x,y)]===1){if(trail.length)closeLoop()}else addTrail(x,y);
+      p.lx=x;p.ly=y;
+    }
+  }
+  if(v)p.step+=dt*10;
+  const x=cell(p.x),y=cell(p.y);
+  if(own[I(x,y)]!==1&&!trail.length)addTrail(x,y);
+
+  if(fuse>=0){fuseWait-=dt;if(fuseWait<0){const o=fuse|0;fuse+=T.fuse*dt;if((fuse|0)!==o&&(fuse|0)%4===0)beep(500+R()*300,.03,'square',.03)}
+    if(fuse>=trail.length){clearTrail();const s=safe;safe=0;hurt('Line burned!');if(state!=='play')return;
+      if(own[I(x,y)]!==1)addTrail(x,y)}}
+
+  // foes
+  if(u('wire'))wire=Math.min([2,5,10][u('wire')-1],wire+[2,5,10][u('wire')-1]*dt);
+  if(u('ground')&&(eat+=[1,3,7][u('ground')-1]*dt)>=1){eat--;const c=foes.filter(f=>!f.dead&&own[I(cell(f.x),cell(f.y))]===1);if(c.length)kill(c[R()*c.length|0]);else eat=.9}
+  foes=foes.filter(f=>!f.dead);
+  const G=12,gw=Math.ceil(W/G),grid=new Map();
+  for(const f of foes){const k=(f.y/G|0)*gw+(f.x/G|0);let a=grid.get(k);if(!a)grid.set(k,a=[]);a.push(f)}
+  for(const f of foes){
+    if(wire>=1&&f.kind==='jelly'&&trailAt[I(cell(f.x),cell(f.y))]){wire--;kill(f);continue}
+    let tx=p.x,ty=p.y,s=(T.chase+t*T.chaseGrow)*f.v;
+    if(f.kind==='puff')s=17;
+    else if(f.kind==='jelly'&&lure){tx=lure.x;ty=lure.y;s*=2.1}
+    if(f.kind==='cut'){s=T.cutSpeed;
+      if(trail.length>3&&fuse<0){let bd=1e9;for(let k=0;k<trail.length-3;k+=2){const i=trail[k],X=(i%N+.5)*C,Y=((i/N|0)+.5)*C,d=(X-f.x)**2+(Y-f.y)**2;if(d<bd){bd=d;tx=X;ty=Y}}}
+      else{const a=t*.5+f.ph;tx=p.x+Math.cos(a)*75;ty=p.y+Math.sin(a)*75}
+      if(fuse<0){const fx=cell(f.x),fy=cell(f.y);
+        for(let k=0;k<9;k++){const X=fx+k%3-1,Y=fy+(k/3|0)-1;if(X>=0&&Y>=0&&X<N&&Y<N&&trailAt[I(X,Y)]){if(armour>0){armour--;kill(f);say('Snapped!',.7);break}fuse=trail.indexOf(I(X,Y));fuseWait=T.fuseDelay;say('Cut! Close a loop');beep(1200,.15,'square',.07,300);break}}}
+    }
+    if(f.kind==='jelly'&&R()<T.chew*dt){const i=I(cell(f.x),cell(f.y));
+      for(const j of[i,i-1,i+1,i-N,i+N])if(own[j]===1&&(own[j-1]!==1||own[j+1]!==1||own[j-N]!==1||own[j+N]!==1)){own[j]=0;break}}
+    let ax=tx-f.x,ay=ty-f.y,d=Math.hypot(ax,ay)||1;ax/=d;ay/=d;
+    const gx=f.x/G|0,gy=f.y/G|0;
+    for(let j=-1;j<2;j++)for(let i=-1;i<2;i++)for(const o of grid.get((gy+j)*gw+gx+i)||[]){if(o===f)continue;
+      const ex=f.x-o.x,ey=f.y-o.y,e=Math.hypot(ex,ey);if(e<9&&e>0&&!f.dead){ax+=ex/e*(9-e)*.22;ay+=ey/e*(9-e)*.22}}
+    const l=Math.hypot(ax,ay);if(l>1.3){ax*=1.3/l;ay*=1.3/l}
+    if(own[I(cell(f.x),cell(f.y))]>0)s*=T.homeSlow;
+    f.x=Math.max(5,Math.min(W-5,f.x+ax*s*dt));f.y=Math.max(5,Math.min(W-5,f.y+ay*s*dt));f.ph+=dt*4;
+    if(!f.dead&&Math.hypot(f.x-p.x,f.y-p.y)<(f.kind==='puff'?9:7)&&safe<=0){hurt('Ouch!');if(state!=='play')return}
+  }
+  const far=Math.hypot(vw,vh)*1.1;foes=foes.filter(f=>!f.dead&&Math.hypot(f.x-p.x,f.y-p.y)<far);
+  const k=opt.big?2:1,want=Math.min(T.swarmMax*k,(T.swarm+t*T.swarmGrow+(level-1)*2.5)*k),have=foes.filter(f=>f.kind==='jelly').length;
+  if(have<want&&R()<dt*(4+(want-have)*.5))spawn('jelly');
+  if(opt.cut&&t>nextCut){nextCut=t+Math.max(6,13-t/25);if(foes.filter(f=>f.kind==='cut').length<1+t/50)spawn('cut')}
+
+  // ice
+  if(opt.ice&&t>nextIce&&T.time-t>4){nextIce=t+Math.max(T.iceMin,T.iceEvery-t/28);strike()}
+  for(const s of strikes){s.l-=dt;if(s.l<=0){impact(s);if(state!=='play')return}}
+  strikes=strikes.filter(s=>s.l>0);
+  if((creep+=dt)>.3){creep=0;for(let i=0;i<N*N;i++){if(own[i]===2&&t>iceEnd[i])own[i]=0}land=0;for(let i=0;i<N*N;i++)land+=own[i]===1}
+  if((comboT-=dt)<0)combo=0;
+  if(chainT>0){best=Math.max(best,chain);if(chain>=8)say(chain+' caught!',.9);
+    if((chainT-=dt)<=0){if(chain>=30&&hearts<maxHearts()){hearts++;say(chain+' caught! +♥',1.3)}chain=0}}
+  runBlasts(dt);if(state!=='play')return;
+  if(lure&&(lure.l-=dt)<=0)lure=null;
+  items=items.filter(i=>Math.hypot(i.x-p.x,i.y-p.y)<270);
+  if(items.length<3){const a=R()*6.283,d=80+R()*90,X=p.x+Math.cos(a)*d,Y=p.y+Math.sin(a)*d,have=items.map(i=>i.kind),kind=['bomb','pearl','lure'].find(k=>!have.includes(k));
+    if(X>30&&Y>30&&X<W-30&&Y<W-30&&items.every(i=>Math.hypot(i.x-X,i.y-Y)>70))items.push({kind,x:X,y:Y})}
+  if(t>nextPuff&&foes.filter(f=>f.kind==='puff').length<3+t/18){nextPuff=t+Math.max(1.2,4-t/60);spawn('puff')}
+  if(t>=T.time)end(true);
+}
+
+/* ---------- drawing: every pixel is one of two colours ---------- */
+let vw=0,vh=0,img,buf;const SEA=0xff16100b,ICE=0xfff2f6ee;
+function size(){const w=innerWidth,h=innerHeight,s=Math.max(1.5,Math.min(w/190,h/250));vw=Math.ceil(w/s);vh=Math.ceil(h/s);cv.width=vw;cv.height=vh;img=cx.createImageData(vw,vh);buf=new Uint32Array(img.data.buffer)}
+addEventListener('resize',size);size();
+function draw(){
+  const sh=calm?0:shake,ox=Math.round(p.x-vw/2+(R()-.5)*sh),oy=Math.round(p.y-vh/2+(R()-.5)*sh),bl=now*8&1;
+  const dot=(x,y,c)=>{x=Math.round(x)-ox;y=Math.round(y)-oy;if(x>=0&&y>=0&&x<vw&&y<vh)buf[y*vw+x]=c};
+  const put=(s,x,y,c)=>{x=Math.round(x);y=Math.round(y);const d=c===ICE?SEA:ICE;for(const[a,b]of s.out)dot(x+a,y+b,d);for(const[a,b]of s.on)dot(x+a,y+b,c)};
+  for(let sy=0,o=0;sy<vh;sy++){const wy=sy+oy;for(let sx=0;sx<vw;sx++,o++){const wx=sx+ox;
+    if(wx<0||wy<0||wx>=W||wy>=W){buf[o]=(wx+wy&3)?SEA:ICE;continue}
+    const X=wx>>2,Y=wy>>2,i=Y*N+X,q=own[i];let c;
+    if(q===1)c=now<fillAt[i]?((wx^wy)&1):((wx%24===4&&wy%24===4)||(wx%24===16&&wy%24===16)?0:1);
+    else if(q===2)c=((wx+wy)&1)&&((wx*3+wy)%11!==0)?1:0;
+    else if(now<goneAt[i])c=((wx^wy)&1)|(goneAt[i]-now>.12?1:0);
+    else c=(wx%32===(wy>>5&1)*16+6&&(wy%32===9||wy%32===10))?1:0;
+    buf[o]=c?ICE:SEA}}
+  trail.forEach((i,k)=>{const X=i%N*C,Y=(i/N|0)*C,burnt=fuse>=0&&k<fuse;
+    for(let b=0;b<4;b++)for(let a=0;a<4;a++)if(burnt?(a===1&&b===1):fuse>=0&&k<fuse+3?R()<.6:(a>0&&b>0&&a<4))dot(X+a,Y+b,ICE)});
+  if(fuse>=0&&trail[fuse|0]!=null){const i=trail[fuse|0],X=i%N*C+2,Y=(i/N|0)*C+2;for(let k=0;k<22;k++)dot(X+(R()-.5)*13,Y+(R()-.5)*13,ICE)}
+  for(const s of strikes){const r=s.r*C,k=1-s.l/T.warn;                 // growing dotted shadow
+    for(let y=-r;y<=r;y++)for(let x=-r;x<=r;x++){const d=Math.hypot(x,y),X=Math.round(s.x+x),Y=Math.round(s.y+y);if(d>r)continue;
+      if(d>r-2)dot(X,Y,bl?SEA:ICE);else if(d<r*k&&(X+Y)%3===0)dot(X,Y,own[I(cell(X),cell(Y))]?SEA:ICE)}}
+  for(const b of blasts)if(b.w<=0){const q=1-b.l/.3,R2=b.r*(.45+.55*q),R1=b.r*q*1.02;
+    for(let y=-b.r|0;y<=b.r;y++)for(let x=-b.r|0;x<=b.r;x++){const d=x*x+y*y;if(d<R2*R2&&d>=R1*R1*.95&&(q<.5||(x+y&1)))dot(b.x+x,b.y+y,ICE)}}
+  if(lure)for(let k=0;k<3;k++){const q=(lure.l*1.2+k/3)%1*70;for(let a=0;a<6.28;a+=.09)dot(lure.x+Math.cos(a)*q,lure.y+Math.sin(a)*q,ICE)}
+  const ink=(x,y)=>own[I(cell(x),cell(y))]===1?SEA:ICE;
+  for(const i of items)put(S[i.kind][0],i.x,i.y+Math.round(Math.sin(now*4+i.x)),ink(i.x,i.y));
+  foes.sort((a,b)=>a.y-b.y);
+  for(const f of foes)put(S[f.kind][f.kind==='puff'?0:f.ph*(f.kind==='cut'?2:1)&1],f.x,f.y,ink(f.x,f.y));
+  if(safe<=0||!(now*12&1))put(S.crab[p.step&1],p.x,p.y,ink(p.x,p.y));
+  for(const s of strikes)if(s.l<.45){const k=1-s.l/.45,r=s.r*C*.75,tip=s.y-(1-k)*(s.y-oy+20);   // the finger itself
+    for(let y=oy;y<tip;y++){const w=Math.min(r,(tip-y)*.16+1)*(1+.12*Math.sin(y*.35));for(let x=-w;x<=w;x++)dot(s.x+x,y,x<-w+1.5||x>w-1.5?SEA:(x>w*.3&&(Math.round(s.x+x)+y&1)?SEA:ICE))}}
+  for(const b of bits)if(b.w<=0)for(let a=0;a<2;a++){dot(b.x+a,b.y,ink(b.x,b.y));dot(b.x+a,b.y+1,ink(b.x,b.y))}
+  const edge=(s,x,y)=>{const a=x-ox-vw/2,b=y-oy-vh/2,m=11,k=Math.min((vw/2-m)/Math.abs(a||1),(vh/2-m-18)/Math.abs(b||1));if(k<1)put(s,p.x+a*k,p.y+b*k,ICE)};
+  for(const i of items)edge(S[i.kind][0],i.x,i.y);
+  if(bl)for(const s of strikes)edge(S.bang[0],s.x,s.y);
+  cx.putImageData(img,0,0);
+}
+
+/* ---------- input ---------- */
+let from=null,pid=null,downAt=0,moved=false;const keys={};
+cv.addEventListener('pointerdown',e=>{if(from)return tryDash();from=[e.clientX,e.clientY];pid=e.pointerId;downAt=performance.now();moved=false;cv.setPointerCapture(pid)});
+cv.addEventListener('pointermove',e=>{if(!from||e.pointerId!==pid)return;const a=e.clientX-from[0],b=e.clientY-from[1],d=Math.hypot(a,b);
+  if(d>6){moved=true;p.dx=a;p.dy=b}if(d>46){from[0]=e.clientX-a/d*46;from[1]=e.clientY-b/d*46}});
+for(const n of['pointerup','pointercancel'])cv.addEventListener(n,e=>{if(e.pointerId!==pid)return;if(from&&n==='pointerup'&&!moved&&performance.now()-downAt<220)tryDash();from=null;pid=null;p.dx=p.dy=0});
+$('dash').addEventListener('pointerdown',e=>{e.preventDefault();tryDash()});
+addEventListener('keydown',e=>{if(e.repeat)return;if(e.code==='Space'&&state==='play'){e.preventDefault();tryDash()}if(state==='pick'&&/^Digit[123]$/.test(e.code))choose(+e.code[5]-1)});
+const K={ArrowUp:'u',KeyW:'u',ArrowDown:'d',KeyS:'d',ArrowLeft:'l',KeyA:'l',ArrowRight:'r',KeyD:'r'};
+const key=(e,on)=>{const k=K[e.code];if(!k||state!=='play')return;e.preventDefault();keys[k]=on;p.dx=(keys.r|0)-(keys.l|0);p.dy=(keys.d|0)-(keys.u|0)};
+addEventListener('keydown',e=>key(e,1));addEventListener('keyup',e=>key(e,0));
+addEventListener('blur',()=>{for(const k in keys)keys[k]=0;if(p)p.dx=p.dy=0});
+$('go').onclick=()=>{try{ac=ac||new AudioContext();ac.resume()}catch{}for(const k in keys)keys[k]=0;reset();$('panel').hidden=true;state='play';$('go').blur()};
+
+/* ---------- loop ---------- */
+function hud(){$('hp').textContent='♥'.repeat(Math.max(0,hearts))+'♡'.repeat(Math.max(0,maxHearts()-Math.max(0,hearts)));
+  const l=Math.max(0,Math.ceil(T.time-t));$('clock').textContent=(l/60|0)+':'+String(l%60).padStart(2,'0');$('kills').textContent=kills+' caught';
+  $('combo').hidden=combo<2;$('combo').textContent='x'+combo;
+  $('bar').style.width=Math.min(100,xp/need()*100)+'%';const b=$('dash'),c=Math.floor(charge+1e-6);b.hidden=state!=='play';b.className=c?'on':'';b.textContent='Dash '+'▮'.repeat(c)+'▯'.repeat(Math.max(0,1+u('dash')-c))}
+let prev=0;
+function frame(ms){
+  const dt=Math.min(.04,(ms-prev)/1000||0);prev=ms;now+=dt;
+  if(stop>0)stop-=dt;else if(state==='play')step(dt);
+  shake=Math.max(0,shake-dt*22);
+  for(const b of bits){if(b.w>0){b.w-=dt;continue}b.l-=dt;b.x+=b.vx*dt;b.y+=b.vy*dt}bits=bits.filter(b=>b.l>0);
+  if(msgT>0&&(msgT-=dt)<=0)say('');
+  draw();hud();requestAnimationFrame(frame);
+}
+reset();requestAnimationFrame(frame);
+window.game={T,get s(){return{t,hearts,kills,best,land,trail:trail.length,fuse,foes,p,state,strikes,items,blasts,combo,level,U,offer,charge}},choose,tryDash,step:d=>{now+=d;if(state==='play')step(d)},steer:(x,y)=>{p.dx=x;p.dy=y},draw};
+}
+</script>
+</body>
+</html>

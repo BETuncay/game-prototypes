@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hex collapse</title>
+<meta name="claude:search" content="A turn-based hex strategy game prototype for one player against two computer rivals. The player captures land, earns gold, pays upkeep, builds farms and towers, and cuts rival realms apart so their armies starve. Pixel-art units on flat white, coral and blue hexes over a dark sea. In the tradition of Slay and Antiyoy, with switchable endgame rules.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;700&display=swap">
+<style>
+/* Three flat realm colours on dark sea. Same in both themes. */
+:root{color-scheme:dark;--sea:#0b1016;--me:#eef6f2;--bad:#ff6a55}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--sea);color:var(--me);font:17px/1.35 "Pixelify Sans",ui-monospace,monospace;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+body{display:flex;flex-direction:column;align-items:center}
+#hud,#foot{width:min(100%,560px);padding:8px 12px}
+#row{display:flex;justify-content:space-between;font-size:19px;font-weight:700}
+#bar{display:flex;height:16px;margin-top:6px;background:#2a343d;position:relative}#bar i{height:100%;transition:width .3s}
+#mark{position:absolute;left:60%;top:-4px;bottom:-4px;width:3px;background:var(--me)}
+#stage{flex:1;width:min(100%,560px);position:relative}
+#c{position:absolute;inset:0;width:100%;height:100%;touch-action:manipulation}
+#info{min-height:46px;display:flex;align-items:center;justify-content:center;text-align:center}
+#info b,#text b{color:var(--bad)}
+#shop{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#btns{display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:8px}
+button{font:inherit;font-weight:700;min-height:50px;border:3px solid var(--me);background:var(--sea);color:var(--me);cursor:pointer;padding:2px 6px;line-height:1.1}
+button.main,button.on{background:var(--me);color:var(--sea)}
+#btns button{font-size:21px}button:disabled{opacity:.4}
+button small{display:block;font-size:14px;font-weight:400}
+:focus-visible{outline:3px dashed var(--bad);outline-offset:2px}
+#panel{position:fixed;inset:0;display:grid;place-items:center;padding:12px;overflow:auto}
+#box{background:var(--sea);border:4px solid var(--me);padding:16px;width:min(100%,400px)}
+h1{margin:0 0 8px;font-size:34px;line-height:1.05}#text p{margin:0 0 5px;font-size:16px;line-height:1.25}
+fieldset{border:0;border-top:2px dashed var(--me);margin:10px 0 0;padding:6px 0 0}
+label{display:flex;align-items:center;gap:10px;min-height:44px;line-height:1.2;cursor:pointer}
+input{appearance:none;width:22px;height:22px;margin:0;border:3px solid var(--me);flex:none}
+input:checked{background:var(--me);box-shadow:inset 0 0 0 3px var(--sea)}
+#go{width:100%;margin-top:8px;font-size:22px;position:sticky;bottom:0;box-shadow:0 0 0 6px var(--sea)}
+</style>
+</head>
+<body>
+<div id="hud"><div id="row"><span id="gold">10 gold</span><span id="turn">Round 1</span><span id="share">5%</span></div><div id="bar"><i id="b0" style="background:#eef6f2"></i><i id="b1" style="background:#ff6a55"></i><i id="b2" style="background:#5b9dff"></i><div id="mark"></div></div></div>
+<div id="stage"><canvas id="c"></canvas></div>
+<div id="foot"><div id="info" aria-live="polite"></div>
+<div id="shop"><button id="unit">Peasant<small>10 gold</small></button><button id="farm">Farm<small>12 gold</small></button><button id="tower">Tower<small>15 gold</small></button></div>
+<div id="btns"><button id="undo">Undo</button><button id="end" class="main">End turn</button></div></div>
+<div id="panel"><div id="box">
+  <h1 id="title">Hex collapse</h1>
+  <div id="text">
+    <p>You're white. Every hex earns 1 gold, every unit costs upkeep. Run out and your whole army starves.</p>
+    <p>Tap a unit, then a marked hex. Units and towers also guard the hexes next to them, so you need a stronger unit to break in.</p>
+    <p>Move one unit onto another to merge them: two peasants make a spearman, and it can still move. Tap the unit button again for a bigger one.</p>
+    <p><b>Cut a realm in two</b> and the half without its capital has no gold. Its army starves next turn.</p>
+  </div>
+  <fieldset>
+    <label><input type="checkbox" id="oRun" checked>Breakthrough: walk on through open enemy land, up to 4 hexes a turn</label>
+    <svg viewBox="0 0 268 86" role="img" aria-label="A unit walks through two open enemy hexes and stops at the hex guarded by a tower" style="display:block;width:100%;max-width:290px;margin:2px 0 4px 32px;font-family:inherit"><polygon points="54.7,46.2 30.0,60.5 5.3,46.3 5.3,17.8 30.0,3.5 54.7,17.7" fill="#eef6f2"/><polygon points="106.6,46.2 82.0,60.5 57.3,46.3 57.3,17.8 82.0,3.5 106.6,17.7" fill="#ff6a55"/><polygon points="158.6,46.2 133.9,60.5 109.2,46.3 109.2,17.8 133.9,3.5 158.6,17.7" fill="#ff6a55"/><polygon points="210.6,46.2 185.9,60.5 161.2,46.3 161.2,17.8 185.9,3.5 210.6,17.7" fill="#ff6a55"/><polygon points="262.5,46.2 237.8,60.5 213.2,46.3 213.2,17.8 237.8,3.5 262.5,17.7" fill="#ff6a55"/><path fill="#0b1016" d="M24.9 20.1h3.4v3.4h-3.4zM28.3 20.1h3.4v3.4h-3.4zM24.9 23.5h3.4v3.4h-3.4zM28.3 23.5h3.4v3.4h-3.4zM21.5 26.9h3.4v3.4h-3.4zM24.9 26.9h3.4v3.4h-3.4zM28.3 26.9h3.4v3.4h-3.4zM31.7 26.9h3.4v3.4h-3.4zM18.1 30.3h3.4v3.4h-3.4zM24.9 30.3h3.4v3.4h-3.4zM28.3 30.3h3.4v3.4h-3.4zM35.1 30.3h3.4v3.4h-3.4zM24.9 33.7h3.4v3.4h-3.4zM28.3 33.7h3.4v3.4h-3.4zM21.5 37.1h3.4v3.4h-3.4zM31.7 37.1h3.4v3.4h-3.4zM21.5 40.5h3.4v3.4h-3.4zM31.7 40.5h3.4v3.4h-3.4z"/><path fill="#0b1016" d="M225.9 20.1h3.4v3.4h-3.4zM232.7 20.1h3.4v3.4h-3.4zM239.5 20.1h3.4v3.4h-3.4zM246.3 20.1h3.4v3.4h-3.4zM225.9 23.5h3.4v3.4h-3.4zM229.3 23.5h3.4v3.4h-3.4zM232.7 23.5h3.4v3.4h-3.4zM236.1 23.5h3.4v3.4h-3.4zM239.5 23.5h3.4v3.4h-3.4zM242.9 23.5h3.4v3.4h-3.4zM246.3 23.5h3.4v3.4h-3.4zM229.3 26.9h3.4v3.4h-3.4zM232.7 26.9h3.4v3.4h-3.4zM239.5 26.9h3.4v3.4h-3.4zM242.9 26.9h3.4v3.4h-3.4zM229.3 30.3h3.4v3.4h-3.4zM232.7 30.3h3.4v3.4h-3.4zM239.5 30.3h3.4v3.4h-3.4zM242.9 30.3h3.4v3.4h-3.4zM229.3 33.7h3.4v3.4h-3.4zM232.7 33.7h3.4v3.4h-3.4zM236.1 33.7h3.4v3.4h-3.4zM239.5 33.7h3.4v3.4h-3.4zM242.9 33.7h3.4v3.4h-3.4zM229.3 37.1h3.4v3.4h-3.4zM232.7 37.1h3.4v3.4h-3.4zM236.1 37.1h3.4v3.4h-3.4zM239.5 37.1h3.4v3.4h-3.4zM242.9 37.1h3.4v3.4h-3.4zM225.9 40.5h3.4v3.4h-3.4zM229.3 40.5h3.4v3.4h-3.4zM232.7 40.5h3.4v3.4h-3.4zM236.1 40.5h3.4v3.4h-3.4zM239.5 40.5h3.4v3.4h-3.4zM242.9 40.5h3.4v3.4h-3.4zM246.3 40.5h3.4v3.4h-3.4z"/><path d="M67.0 32h24m-10 -9l10 9l-10 9" fill="none" stroke="#0b1016" stroke-width="5"/><path d="M118.9 32h24m-10 -9l10 9l-10 9" fill="none" stroke="#0b1016" stroke-width="5"/><path d="M175.9 22l20 20m0 -20l-20 20" stroke="#0b1016" stroke-width="6"/><text x="82.0" y="80" text-anchor="middle" font-size="12.5" fill="#eef6f2">open</text><text x="133.9" y="80" text-anchor="middle" font-size="12.5" fill="#eef6f2">open</text><text x="185.9" y="80" text-anchor="middle" font-size="12.5" fill="#eef6f2">guarded</text><text x="237.8" y="80" text-anchor="middle" font-size="12.5" fill="#eef6f2">tower</text></svg>
+    <label><input type="checkbox" id="oRam" checked>Ram knight: beats all, but guards like a peasant</label>
+    <label><input type="checkbox" id="oLoot" checked>Plunder: a captured capital gives you its gold</label>
+    <label><input type="checkbox" id="oWin" checked>Early win: start your turn with 60%</label>
+  </fieldset>
+  <button id="go" class="main">Play</button>
+</div></div>
+<script>
+/*LOGIC*/
+const C=9,RW=12,N=C*RW,UP=[0,2,6,18,36],NAME=['','Peasant','Spearman','Baron','Knight'];
+const cube=i=>{const c=i%C,r=i/C|0;return[c-((r-(r&1))>>1),r]};
+const dist=(a,b)=>{const[q,r]=cube(a),[s,t]=cube(b);return(Math.abs(q-s)+Math.abs(r-t)+Math.abs(q+r-s-t))/2};
+const NB=[...Array(N)].map((_,i)=>[...Array(N).keys()].filter(j=>dist(i,j)===1));
+const rnd=s=>{s.seed=(s.seed*1664525+1013904223)>>>0;return s.seed/4294967296};
+const clone=s=>({...s,own:s.own.slice(),ob:s.ob.slice(),un:s.un.map(u=>u&&{...u}),gold:s.gold.slice(),ev:[]});
+const land=s=>s.own.reduce((a,o)=>a+(o>-2),0),count=(s,w)=>s.own.reduce((a,o)=>a+(o===w),0);
+
+function newGame(seed,opt){
+  const s={seed:seed>>>0,own:Array(N).fill(-2),ob:Array(N).fill(''),un:Array(N).fill(null),gold:Array(N).fill(0),round:1,who:0,opt,over:'',ev:[]};
+  for(let k=0;k<4;k++)rnd(s);
+  const set=new Set([4+6*C]);                                   // grow one connected island
+  while(set.size<82){const a=[...set],i=a[rnd(s)*a.length|0],j=NB[i][rnd(s)*NB[i].length|0];const x=(j%C-4)/4.6,y=((j/C|0)-5.5)/6.2;if(x*x+y*y<1.25)set.add(j)}
+  for(const i of set)s.own[i]=-1;
+  let best=null,bv=-1;const a=[...set].filter(i=>NB[i].filter(j=>set.has(j)).length>=4);
+  for(let k=0;k<300;k++){const p=[0,1,2].map(()=>a[rnd(s)*a.length|0]),v=Math.min(dist(p[0],p[1]),dist(p[1],p[2]),dist(p[0],p[2]));if(v>bv){bv=v;best=p}}
+  best.sort((x,y)=>y-x);
+  best.forEach((i,w)=>{s.own[i]=w;s.ob[i]='cap';s.gold[i]=14;NB[i].filter(j=>s.own[j]===-1).slice(0,4).forEach(j=>s.own[j]=w)});
+  for(const i of set)if(s.own[i]===-1&&rnd(s)<.16)s.ob[i]='tree';
+  return s;
+}
+function region(s,i){const o=s.own[i],seen=new Set([i]),q=[i];while(q.length)for(const j of NB[q.pop()])if(s.own[j]===o&&!seen.has(j)){seen.add(j);q.push(j)}return[...seen]}
+function regions(s,w){const done=new Set(),out=[];for(let i=0;i<N;i++)if(s.own[i]===w&&!done.has(i)){const r=region(s,i);r.forEach(j=>done.add(j));out.push(r)}return out}
+const capOf=(s,i)=>region(s,i).find(j=>s.ob[j]==='cap')??-1;
+function money(s,cells){let inc=0,up=0,farms=0;for(const i of cells){const o=s.ob[i];if(o!=='tree')inc++;if(o==='farm'){inc+=4;farms++}if(o==='tower')up++;if(o==='fort')up+=6;if(s.un[i])up+=UP[s.un[i].l]}return{inc,up,net:inc-up,farms}}
+/* every connected realm of 2+ hexes has exactly one capital */
+function fix(s){for(let w=0;w<3;w++)for(const r of regions(s,w)){const caps=r.filter(i=>s.ob[i]==='cap');
+  if(r.length<2){caps.forEach(i=>{s.ob[i]='';s.gold[i]=0});continue}
+  if(!caps.length){const c=r.find(i=>!s.ob[i]&&!s.un[i])??r.find(i=>s.ob[i]==='tree'||s.ob[i]==='grave')??r[0];s.ob[c]='cap';s.un[c]=null;s.gold[c]=0;
+    const n=r.filter(i=>s.un[i]).length;s.ev.push(['cut',c,w,n])}
+  else if(caps.length>1){caps.sort((a,b)=>s.gold[b]-s.gold[a]);for(const i of caps.slice(1)){s.gold[caps[0]]+=s.gold[i];s.gold[i]=0;s.ob[i]=''}}}}
+function guard(s,i){const o=s.own[i];if(o<0)return 0;let d=0;for(const j of[i,...NB[i]])if(s.own[j]===o){const u=s.un[j];d=Math.max(d,u?(u.l===4&&s.opt.ram?1:u.l):0,{cap:1,tower:2,fort:3}[s.ob[j]]||0)}return d}
+const beats=(s,l,i)=>l===4||l>guard(s,i);
+const canStand=(s,i,l)=>['','tree','grave'].includes(s.ob[i])&&(!s.un[i]||s.un[i].l+l<=4);
+/* where can unit at i go: Map(target -> 'go'|'take') */
+function targets(s,i){const u=s.un[i],o=s.own[i],out=new Map();if(!u||u.m)return out;
+  if(u.r){for(const j of NB[i])if(s.own[j]>=0&&s.own[j]!==o&&guard(s,j)===0)out.set(j,'take');return out}
+  const D=new Map([[i,0]]),q=[i];while(q.length){const a=q.shift(),d=D.get(a);if(d>=4)continue;for(const j of NB[a])if(!D.has(j)&&s.own[j]>-2){D.set(j,d+1);if(s.own[j]===o){q.push(j);if(canStand(s,j,u.l))out.set(j,'go')}else if(beats(s,u.l,j))out.set(j,'take')}}
+  return out}
+function buyTargets(s,cap,l){const out=new Map();for(const i of region(s,cap)){if(canStand(s,i,l))out.set(i,'go');for(const j of NB[i])if(s.own[j]>-2&&s.own[j]!==s.own[cap]&&beats(s,l,j))out.set(j,'take')}return out}
+function enter(s,j,u,w,kind){                                    // unit u of realm w enters j
+  if(kind==='go'){const c=s.ob[j];if(c==='tree'||c==='grave'){s.ob[j]='';if(c==='tree')s.gold[capOf(s,j)]+=3;u.m=true}
+    if(s.un[j]){const v=s.un[j];s.un[j]={l:v.l+u.l,m:v.m,r:v.r|0};s.ev.push(['merge',j])}else s.un[j]=u;return}
+  const v=s.own[j],g=guard(s,j);let loot=0;
+  if(s.ob[j]==='tree')loot=3;if(s.ob[j]==='cap'){if(s.opt.loot)loot=s.gold[j];s.gold[j]=0;s.ev.push(['loot',j,v,loot])}
+  if(s.un[j])s.ev.push(['kill',j]);if(['tower','fort','farm'].includes(s.ob[j]))s.ev.push(['kill',j]);
+  s.ob[j]='';s.own[j]=w;s.un[j]=u;s.ev.push(['take',j,w]);
+  if(s.opt.run&&v>=0&&g===0&&(u.r|0)<3){u.r=(u.r|0)+1;u.m=false}else{u.m=true;u.r=0}
+  fix(s);const c=capOf(s,j);if(c>=0)s.gold[c]+=loot;
+  if(u.r&&!targets(s,j).size){u.m=true;u.r=0}
+}
+function move(s,i,j){const k=targets(s,i).get(j);if(!k)return false;const u=s.un[i];s.un[i]=null;if(k==='go'&&!s.un[j])u.m=true;enter(s,j,u,s.own[i],k);return true}
+function buyUnit(s,cap,l,j){const k=buyTargets(s,cap,l).get(j);if(!k||s.gold[cap]<l*10)return false;s.gold[cap]-=l*10;enter(s,j,{l,m:false,r:0},s.own[cap],k);return true}
+const farmCost=(s,cap)=>12+2*money(s,region(s,cap)).farms;
+const farmSpots=(s,cap)=>region(s,cap).filter(i=>!s.ob[i]&&!s.un[i]&&NB[i].some(j=>s.own[j]===s.own[cap]&&(s.ob[j]==='farm'||s.ob[j]==='cap')));
+const towerSpots=(s,cap,fort)=>region(s,cap).filter(i=>!s.un[i]&&(!s.ob[i]||fort&&s.ob[i]==='tower'));
+function build(s,cap,what,i){const p=what==='farm'?farmCost(s,cap):what==='fort'?35:15,ok=what==='farm'?farmSpots(s,cap):towerSpots(s,cap,what==='fort');if(s.gold[cap]<p||!ok.includes(i))return false;s.gold[cap]-=p;s.ob[i]=what;s.ev.push(['build',i]);return true}
+
+function beginTurn(s){                                           // income, upkeep, starvation for realm s.who
+  const w=s.who;
+  if(s.opt.win&&count(s,w)>=land(s)*.6)return s.over=w?'lost':'won';
+  for(let i=0;i<N;i++)if(s.own[i]===w){if(s.ob[i]==='grave')s.ob[i]='tree';if(s.un[i]){s.un[i].m=false;s.un[i].r=0}}
+  for(const r of regions(s,w)){const c=r.find(i=>s.ob[i]==='cap');let broke=c==null;
+    if(c!=null&&s.round>1){s.gold[c]+=money(s,r).net;if(s.gold[c]<0){s.gold[c]=0;broke=true}}
+    if(broke){const d=r.filter(i=>s.un[i]);d.forEach(i=>{s.un[i]=null;s.ob[i]=s.ob[i]||'grave'});if(d.length)s.ev.push(['starve',d,w])}}
+}
+function endTurn(s){
+  for(let k=0;k<3;k++){s.who=(s.who+1)%3;if(!s.who){s.round++;                       // trees creep once per round
+      for(const i of[...Array(N).keys()].filter(i=>s.ob[i]==='tree'))if(rnd(s)<.07){const o=NB[i].filter(j=>s.own[j]>-2&&!s.ob[j]&&!s.un[j]);if(o.length)s.ob[o[rnd(s)*o.length|0]]='tree'}}
+    if(regions(s,s.who).some(r=>r.length>1))break}
+  if(!regions(s,0).some(r=>r.length>1))return s.over='lost';
+  if(![1,2].some(w=>regions(s,w).some(r=>r.length>1)))return s.over='won';
+  beginTurn(s);
+}
+/* computer rival: one action per yield */
+function*ai(s){
+  const w=s.who,val=(j,l)=>{const o=s.own[j];let v=o<0?2.6:3.4;if(o>=0)v+=({cap:8,farm:4,tower:4,fort:5}[s.ob[j]]||0)+(s.un[j]?s.un[j].l*3:0);else if(s.ob[j]==='tree')v-=.8;
+      return v+NB[j].filter(k=>s.own[k]===w).length*.35-(l-Math.min(l,guard(s,j)+1))*.8+rnd(s)*.6};
+  for(let z=0;z<160;z++){const i=s.un.findIndex((u,i)=>u&&!u.m&&s.own[i]===w);if(i<0)break;
+    let b=-1,bv=0;const t=targets(s,i),l=s.un[i].l;
+    for(const[j,k]of t){let v;if(k==='take')v=val(j,l);else if(s.un[j])continue;else if(s.ob[j]==='tree')v=2.2;else{let d=9;for(let e=0;e<N;e++)if(s.own[e]>-2&&s.own[e]!==w)d=Math.min(d,dist(j,e)+(s.own[e]<0?1:0));v=.9-d*.08}if(v>bv){bv=v;b=j}}
+    if(b<0||!move(s,i,b)){s.un[i].m=true;s.un[i].r=0;continue}yield}
+  for(const r0 of regions(s,w))for(let z=0,at=r0[0];z<14;z++){if(s.own[at]!==w)break;const c=capOf(s,at);if(c<0)break;
+    const r=region(s,c),m=money(s,r),g=s.gold[c];let act=null,bv=1;
+    for(let l=1;l<=4;l++){if(g<l*10||g-l*10+(m.net-UP[l]+1)*4<0)continue;for(const[j,k]of buyTargets(s,c,l))if(k==='take'){const v=val(j,l)-l*.5;if(v>bv){bv=v;act=()=>buyUnit(s,c,l,j)}}else if(l===1&&s.ob[j]==='tree'&&2>bv){bv=2;act=()=>buyUnit(s,c,1,j)}}
+    const f=farmSpots(s,c);if(f.length&&g>=farmCost(s,c)&&m.farms<r.length/3&&3.7+rnd(s)>bv){bv=4;act=()=>build(s,c,'farm',f.sort((a,b)=>NB[a].filter(j=>s.own[j]!==w).length-NB[b].filter(j=>s.own[j]!==w).length)[0])}
+    if(m.net>=3){const fort=g>=35&&m.net>=14,ts=towerSpots(s,c,fort).map(i=>[NB[i].filter(j=>s.own[j]===w&&guard(s,j)<2&&NB[j].some(e=>s.own[e]>=0&&s.own[e]!==w)).length+(guard(s,i)<2?1:0)+rnd(s)*.1,i]).sort((a,b)=>b[0]-a[0])[0];
+      if(ts&&ts[0]>=2&&g>=15&&2.4+ts[0]*.8>bv)act=()=>build(s,c,fort?'fort':'tower',ts[1])}
+    if(!act||!act())break;yield}
+}
+/*END*/
+</script>
+<script>
+{
+const $=i=>document.getElementById(i),cv=$('c'),g=cv.getContext('2d'),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const SEA='#0b1016',COL=['#eef6f2','#ff6a55','#5b9dff'],FREE='#2a343d',WHO=['You','Coral','Blue'];
+const SP={
+ u1:['...##....','...##....','..####...','.#.##.#..','...##....','..#..#...','..#..#...'],
+ u2:['...##...#','...##...#','..####..#','.#.##.###','...##...#','..#..#..#','..#..#..#'],
+ u3:['..####..#','..#..#..#','..####..#','####.####','###.##..#','####..#..','.##...#..'],
+ u4:['.##...#..','.##..##..','.######.#','..##.####','#######..','.######..','.#.##.#..','.#.#..#..'],
+ cap:['....##...','....###..','....#....','#.#.#.#.#','#########','##.###.##','##.#.#.##','####.####'],
+ farm:['....#....','...###...','..#####..','.#######.','.##.#.##.','.##.#.##.','.#######.'],
+ tower:['#.#.#.#','#######','.##.##.','.##.##.','.#####.','.#####.','#######'],
+ fort:['#.#.#.#.#','#########','.##.#.##.','.#######.','.##.#.##.','.#######.','#########','#########'],
+ tree:['...#...','..###..','.#####.','..###..','.#####.','#######','...#...','...#...'],
+ grave:['..###..','.#####.','.#.#.#.','.#####.','.#####.','#######']};
+let s,hist=[],sel=-1,cap=-1,shop='',lvl=1,busy=true,fx=[],shake=0,W=0,H=0,S=20,ox=0,oy=0,marks=new Map(),note='',noteT=0,pos=new Map(),seed=Date.now()%1e9;
+const wait=ms=>new Promise(r=>setTimeout(r,calm?ms/3:ms));
+let ac;const beep=(f,d=.08,type='square',v=.05,to=f,at=0)=>{if(!ac)return;const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime+at;o.type=type;o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(to,t+d);a.gain.setValueAtTime(v,t);a.gain.exponentialRampToValueAtTime(.0001,t+d);o.connect(a).connect(ac.destination);o.start(t);o.stop(t+d)};
+const xy=i=>{const c=i%C,r=i/C|0;return[ox+(c+(r&1)*.5+.5)*S*1.7320508,oy+(r*1.5+1)*S]};
+function size(){const b=cv.getBoundingClientRect(),d=Math.min(3,devicePixelRatio||1);W=b.width;H=b.height;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);S=Math.min((W-10)/((C+.5)*1.7320508),(H-6)/((RW-1)*1.5+2));ox=(W-(C+.5)*1.7320508*S)/2;oy=(H-((RW-1)*1.5+2)*S)/2;pos.clear()}
+new ResizeObserver(size).observe(cv);
+function hexAt(x,y){let b=-1,m=S*S;for(let i=0;i<N;i++){const[a,c]=xy(i),d=(a-x)**2+(c-y)**2;if(d<m){m=d;b=i}}return b}
+
+function say(t,d=2.6){note=t;noteT=d;info()}
+function show(ev,mine){for(const e of ev){const[k,i]=e;
+  if(k==='take'){fx.push({k,i,l:.3,c:COL[e[2]]});beep(mine?420:260,.05,'square',.04)}
+  if(k==='kill'){fx.push({k:'pop',i,l:.5});beep(180,.15,'sawtooth',.07,60);shake=Math.max(shake,4)}
+  if(k==='merge')beep(400,.12,'square',.05,800);if(k==='build')beep(330,.08,'triangle',.1,440);
+  if(k==='loot'){fx.push({k:'ring',i,l:.6});shake=9;beep(500,.3,'square',.07,1500);say(`${WHO[e[2]]===WHO[0]?'Your':WHO[e[2]]+"'s"} capital has fallen!${e[3]?` ${e[3]} gold taken`:''}`)}
+  if(k==='cut'&&e[3]){fx.push({k:'ring',i,l:.6});shake=7;beep(900,.3,'square',.07,200);say(`${e[2]?WHO[e[2]]+' is':'You are'} cut in two! ${e[3]} unit${e[3]>1?'s have':' has'} no gold`)}
+  if(k==='starve'){i.forEach((j,n)=>fx.push({k:'pop',i:j,l:.6,w:n*.06}));shake=6+i.length;beep(300,.7,'sawtooth',.1,40);say(`${e[2]?WHO[e[2]]+"'s":'Your'} army starved: ${i.length} unit${i.length>1?'s':''} lost`,3.2)}}
+  ev.length=0}
+function hud(){const L=land(s);for(let w=0;w<3;w++)$('b'+w).style.width=count(s,w)/L*100+'%';$('mark').hidden=!s.opt.win;$('share').textContent=Math.round(count(s,0)/L*100)+'% yours';$('turn').textContent='Round '+s.round;
+  if(cap<0||s.own[cap]!==0||s.ob[cap]!=='cap'){const r=regions(s,0).filter(r=>r.length>1).sort((a,b)=>b.length-a.length)[0];cap=r?r.find(i=>s.ob[i]==='cap'):-1}
+  const m=cap>=0?money(s,region(s,cap)):{net:0},G=cap>=0?s.gold[cap]:0;$('gold').innerHTML=cap<0?'':`${G} gold <span style="color:${m.net<0?'#ff6a55':'inherit'}">${m.net<0?'':'+'}${m.net}</span>`;
+  const fc=cap>=0?farmCost(s,cap):12,fort=shop==='fort';
+  $('unit').innerHTML=`${NAME[lvl]}<small>${lvl*10} gold, ${UP[lvl]} upkeep</small>`;$('farm').innerHTML=`Farm<small>${fc} gold, earns 4</small>`;$('tower').innerHTML=`${fort?'Fort':'Tower'}<small>${fort?'35 gold, 6 upkeep':'15 gold, 1 upkeep'}</small>`;
+  $('unit').className=shop==='unit'?'on':'';$('farm').className=shop==='farm'?'on':'';$('tower').className=shop==='tower'||fort?'on':'';
+  for(const b of['unit','farm','tower','end'])$(b).disabled=busy;$('undo').disabled=busy||!hist.length;info()}
+function info(){let t='';if(noteT>0)t='<b>'+note+'</b>';else if(!s||s.over)t='';else if(busy)t=WHO[s.who]+' is moving';
+  else{const m=cap>=0?money(s,region(s,cap)):null,G=cap>=0?s.gold[cap]:0;
+    if(m&&m.net<0&&G+m.net<0)t='<b>You go broke next turn and your army starves</b>';else if(shop==='unit')t='Tap a marked hex. Tap the button again for a stronger unit';else if(shop)t=marks.size?'Tap a marked hex to build':'No room to build that here';
+    else if(sel>=0)t=s.un[sel].r?`Nobody guards this! Walk on: ${4-s.un[sel].r} more`:NAME[s.un[sel].l]+': tap where to go'+([...marks.values()].includes('more')?'. Arrows: it can walk on':'');else if(s.un.some((u,i)=>u&&!u.m&&s.own[i]===0))t='Hopping units can still move';else t='Buy something, or end your turn'}
+  $('info').innerHTML=t}
+function remark(){marks=new Map();if(cap<0)return;const G=s.gold[cap];
+  if(shop==='unit'){if(G>=lvl*10)marks=buyTargets(s,cap,lvl)}else if(shop==='farm'){if(G>=farmCost(s,cap))farmSpots(s,cap).forEach(i=>marks.set(i,'go'))}else if(shop){if(G>=(shop==='fort'?35:15))towerSpots(s,cap,shop==='fort').forEach(i=>marks.set(i,'go'))}
+  else if(sel>=0)marks=targets(s,sel);
+  if(s.opt.run&&(sel>=0||shop==='unit'))for(const[j,k]of marks)if(k==='take'&&s.own[j]>=0){const c=clone(s);sel>=0?move(c,sel,j):buyUnit(c,cap,lvl,j);if(c.un[j]&&!c.un[j].m)marks.set(j,'more')}}
+function clear(){sel=-1;shop='';marks=new Map()}
+function act(f){const b=clone(s);if(!f())return false;hist.push(b);show(s.ev,true);return true}
+function tap(i){
+  if(busy)return;if(i<0){clear();return hud()}
+  if(marks.has(i)){
+    if(shop==='unit'){act(()=>buyUnit(s,cap,lvl,i));if(s.gold[capOf(s,i)]<lvl*10)shop=''}
+    else if(shop){act(()=>build(s,cap,shop,i));shop=''}
+    else{const from=sel;act(()=>move(s,from,i));pos.set(i,xy(from));sel=s.un[i]&&!s.un[i].m?i:-1}
+    remark();hud();if(!regions(s,1).concat(regions(s,2)).some(r=>r.length>1)){s.over='won';result()}return}
+  clear();if(s.own[i]===0){const c=capOf(s,i);if(c>=0)cap=c;if(s.un[i]&&!s.un[i].m){sel=i;beep(520,.04)}}remark();hud()}
+cv.addEventListener('click',e=>{const b=cv.getBoundingClientRect();tap(hexAt(e.clientX-b.left,e.clientY-b.top))});
+function pick(k){if(busy||cap<0)return;sel=-1;if(k==='unit'){if(shop==='unit')lvl=lvl%4+1;else lvl=1;shop='unit'}else if(k==='farm')shop=shop==='farm'?'':'farm';else shop=shop==='tower'?'fort':shop==='fort'?'':'tower';
+  noteT=0;remark();const p=shop==='unit'?lvl*10:shop==='farm'?farmCost(s,cap):shop==='fort'?35:shop?15:0;if(p>s.gold[cap])say('Not enough gold for that',1.4);hud()}
+for(const k of['unit','farm','tower'])$(k).onclick=()=>pick(k);
+$('undo').onclick=()=>{if(busy||!hist.length)return;s=hist.pop();clear();pos.clear();noteT=0;hud()};
+$('end').onclick=async()=>{if(busy)return;busy=true;clear();hist=[];noteT=0;const game=s;
+  do{endTurn(s);show(s.ev);hud();if(s.over)break;if(s.who===0)break;
+    await wait(noteT>0?900:250);let n=0;for(const _ of ai(s)){const big=s.ev.some(e=>e[0]==='cut'&&e[3]||e[0]==='loot');show(s.ev);hud();n++;await wait(big?1000:Math.max(45,170-n*9))}if(s!==game)return
+  }while(s.who!==0);
+  if(s.over){await wait(500);return result()}busy=false;hud()};
+function result(){busy=true;const w=s.over==='won';if(w)[0,4,7,12].forEach((n,i)=>beep(440*2**(n/12),.2,'square',.06,undefined,i*.1));
+  setTimeout(()=>{$('title').textContent=w?'The island is yours':'Your realm is gone';$('text').innerHTML=`<p>It took ${s.round} rounds. You held ${Math.round(count(s,0)/land(s)*100)}% of the island.</p><p>Change a rule below and play again to feel the difference.</p>`;$('go').textContent='New island';$('panel').hidden=false},500)}
+$('go').onclick=()=>{try{ac=ac||new AudioContext();ac.resume()}catch{}seed=(seed*48271+11)%2147483647;s=newGame(seed,{run:$('oRun').checked,ram:$('oRam').checked,loot:$('oLoot').checked,win:$('oWin').checked});hist=[];cap=-1;lvl=1;clear();fx=[];pos.clear();noteT=0;busy=false;$('panel').hidden=true;hud()};
+
+/* ---------- drawing ---------- */
+function hex(x,y,k){g.beginPath();for(let a=0;a<6;a++){const t=Math.PI/3*a+Math.PI/6;g.lineTo(x+Math.cos(t)*S*k,y+Math.sin(t)*S*k)}g.closePath()}
+function sprite(k,x,y,col){const r=SP[k],u=Math.max(1,Math.round(S*.125*2)/2),w=r[0].length,h=r.length;g.fillStyle=col;r.forEach((row,j)=>{for(let i=0;i<w;i++)if(row[i]==='#')g.fillRect(x+(i-w/2)*u,y+(j-h/2)*u,u+.3,u+.3)})}
+let prev=0;function draw(ms){
+  const dt=Math.min(.05,(ms-prev)/1000||0),T=ms/1000;prev=ms;requestAnimationFrame(draw);if(noteT>0&&(noteT-=dt)<=0)info();if(!s||!W)return;
+  shake=Math.max(0,shake-dt*30);g.save();g.clearRect(0,0,W,H);if(shake&&!calm)g.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+  for(let i=0;i<N;i++)if(s.own[i]>-2){const[x,y]=xy(i),o=s.own[i];hex(x,y+S*.16,.97);g.fillStyle='#000';g.fill();hex(x,y,.96);g.fillStyle=o<0?FREE:COL[o];g.fill();
+    if(o>=0){const c=['#c9d6cf','#d94b38','#3f7fdf'][o];g.save();hex(x,y,.96);g.clip();g.fillStyle=c;g.fillRect(x-S,y+S*.52,S*2,S);g.restore()}}
+  for(const f of fx)if(f.k==='take'){const[x,y]=xy(f.i);hex(x,y,.96+f.l*1.6);g.strokeStyle=f.c;g.lineWidth=3;g.stroke()}
+  for(let i=0;i<N;i++)if(s.ob[i]){const[x,y]=xy(i),o=s.own[i];sprite(s.ob[i],x,y-(s.ob[i]==='grave'?0:S*.06),o<0?'#8fa39a':SEA)}
+  if(!busy)for(const[i,k]of marks){const[x,y]=xy(i);
+    if(k==='more'){g.strokeStyle=SEA;g.lineWidth=S*.17;g.lineJoin='miter';g.lineCap='butt';hex(x,y,.8);g.save();g.lineWidth=3;g.stroke();g.restore();   // double chevron: it can walk on from here
+      if(!s.un[i]&&!s.ob[i]){const b=calm?0:(T*1.5%1-.5)*S*.2;g.beginPath();for(const a of[-.28,.12]){g.moveTo(x+a*S+b-S*.08,y-S*.3);g.lineTo(x+a*S+b+S*.2,y);g.lineTo(x+a*S+b-S*.08,y+S*.3)}g.stroke()}}
+    else if(k==='take'){hex(x,y,.8);g.strokeStyle=s.own[i]<0?COL[0]:SEA;g.lineWidth=3;g.stroke()}else{g.fillStyle=s.un[i]?SEA:'#0b101688';g.beginPath();g.arc(x+(s.un[i]?S*.6:0),y+(s.un[i]?-S*.4:0),S*.15,0,7);g.fill()}}
+  for(let i=0;i<N;i++){const u=s.un[i];if(!u)continue;const t=xy(i);let p=pos.get(i);if(p){const q=1-Math.exp(-dt*18);p[0]+=(t[0]-p[0])*q;p[1]+=(t[1]-p[1])*q;if(Math.hypot(p[0]-t[0],p[1]-t[1])<.5)pos.delete(i)}else p=t;
+    const ready=s.who===0&&!busy&&s.own[i]===0&&!u.m;sprite('u'+u.l,p[0],p[1]-(ready&&!calm?Math.abs(Math.sin(T*5+i))*S*.22:0),SEA);if(u.r&&!u.m){const a=p[0]+S*.62,b=p[1]-S*.62;g.fillStyle=SEA;g.beginPath();g.arc(a,b,S*.42,0,7);g.fill();g.fillStyle=COL[0];g.font=`700 ${S*.62}px "Pixelify Sans",monospace`;g.textAlign='center';g.textBaseline='middle';g.fillText(4-u.r,a,b+1)}
+    if(i===sel){hex(t[0],t[1],.86);g.strokeStyle=SEA;g.lineWidth=3;g.stroke()}}
+  for(const f of fx){if(f.w>0){f.w-=dt;continue}f.l-=dt;const[x,y]=xy(f.i);if(f.l<=0)continue;
+    if(f.k==='pop'){const q=1-f.l/.6;g.fillStyle=SEA;for(let k=0;k<10;k++){const a=k*.63;g.fillRect(x+Math.cos(a)*S*q*1.5-3,y+Math.sin(a)*S*q*1.5-3,6,6)}}
+    if(f.k==='ring'){const q=1-f.l/.6;g.strokeStyle=COL[0];g.lineWidth=S*.5*(1-q)+1;g.beginPath();g.arc(x,y,S*4*q,0,7);g.stroke()}}
+  fx=fx.filter(f=>f.l>0);g.restore()}
+s=newGame(77,{run:1,ram:1,loot:1,win:1});hud();requestAnimationFrame(draw);
+window.game={get s(){return s},get busy(){return busy},xy,get cap(){return cap}};
+}
+</script>
+</body>
+</html>

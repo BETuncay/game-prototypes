@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ice finger turns</title>
+<meta name="claude:search" content="A turn-based strategy game prototype on a small hex board on the sea floor, in black, white and coral. The player draws a line with a crab, closes loops to capture ground and catch enemies whose next moves are shown in advance, and avoids falling ice. Mixes hex territory games like Antiyoy with Qix style area capture and Into the Breach style planning.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;700&display=swap">
+<style>
+/* Two colours as in Ice finger, plus coral for one meaning only: danger. Same in both themes. */
+:root{color-scheme:dark;--sea:#0b1016;--ice:#eef6f2;--bad:#ff6a55}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%;margin:0;overflow:hidden;background:var(--sea);color:var(--ice);font:17px/1.35 "Pixelify Sans",ui-monospace,monospace;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+body{display:flex;flex-direction:column;align-items:center}
+#hud,#foot{width:min(100%,560px);padding:10px 14px}
+#row{display:flex;justify-content:space-between;gap:10px;font-size:19px;font-weight:700}
+#goal{position:relative;height:16px;border:3px solid var(--ice);margin-top:8px}
+#fill{height:100%;background:var(--ice);width:0;transition:width .3s}
+#mark{position:absolute;top:-6px;bottom:-6px;width:4px;background:var(--bad)}
+#stage{flex:1;width:min(100%,560px);position:relative}
+#c{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#info{min-height:46px;display:flex;align-items:center;justify-content:center;text-align:center}
+#info b{color:var(--bad);font-weight:700}
+#btns{display:grid;grid-template-columns:1fr 2fr;gap:10px}
+button{font:inherit;font-size:22px;font-weight:700;min-height:54px;border:3px solid var(--ice);background:var(--sea);color:var(--ice);cursor:pointer}
+button.main{background:var(--ice);color:var(--sea)}
+button:disabled{opacity:.45}
+:focus-visible{outline:3px dashed var(--bad);outline-offset:3px}
+#panel{position:fixed;inset:0;display:grid;place-items:center;padding:14px;overflow:auto}
+#box{background:var(--sea);border:4px solid var(--ice);padding:18px;width:min(100%,400px)}
+h1{margin:0 0 8px;font-size:34px;line-height:1.05}
+#text p{margin:0 0 8px}#text b{color:var(--bad)}
+#go{width:100%;margin-top:6px}
+</style>
+</head>
+<body>
+<div id="hud"><div id="row"><span id="hp">♥♥♥</span><span id="turn">Turn 1 of 15</span><span id="land">8%</span></div><div id="goal"><div id="fill"></div><div id="mark"></div></div></div>
+<div id="stage"><canvas id="c"></canvas></div>
+<div id="foot"><div id="info" aria-live="polite">Drag from the crab to draw</div><div id="btns"><button id="undo">Undo</button><button id="end" class="main">End turn</button></div></div>
+<div id="panel"><div id="box">
+  <h1 id="title">Ice finger, in turns</h1>
+  <div id="text">
+    <p>Drag from the crab to draw a line. You get 5 steps a turn. Walking on white ground is free.</p>
+    <p>Get back to white ground, or cross your line, to close a loop. Everything inside is yours. Each catch gives +1 step next turn.</p>
+    <p>An open line stays for next turn, so you can go bigger. If an enemy touches it, it's gone.</p>
+    <p><b>Coral</b> shows what happens after your turn: where enemies go and where ice falls. Don't end there. Faded enemies arrive next turn.</p>
+    <p>Puffers burst when caught, take their neighbours with them and turn the area white.</p>
+  </div>
+  <button id="go" class="main">Play</button>
+</div></div>
+<script>
+/*LOGIC*/
+const RULES={cols:8,rows:11,steps:5,maxSteps:10,hearts:3,turns:15,goal:.7,cap:18};
+const C=RULES.cols,Rw=RULES.rows,N=C*Rw;
+const cr=i=>[i%C,i/C|0], cube=i=>{const[c,r]=cr(i),q=c-((r-(r&1))>>1);return[q,r]};
+const dist=(a,b)=>{const[q,r]=cube(a),[s,t]=cube(b);return(Math.abs(q-s)+Math.abs(r-t)+Math.abs(q+r-s-t))/2};
+const DIR=[[1,0],[0,1],[-1,1],[-1,0],[0,-1],[1,-1]];
+const go=(i,d)=>{const[q,r]=cube(i),Q=q+DIR[d][0],R=r+DIR[d][1],c=Q+((R-(R&1))>>1);return R<0||R>=Rw||c<0||c>=C?-1:R*C+c};
+const goalOf=s=>Math.min(.7,RULES.goal-.15+s.level*.05);
+const NB=[...Array(N)].map((_,i)=>[0,1,2,3,4,5].map(d=>go(i,d)).filter(j=>j>=0));
+const EDGE=[...Array(N)].map((_,i)=>NB[i].length<6);
+const rnd=s=>{s.seed=(s.seed*1664525+1013904223)>>>0;return s.seed/4294967296};
+const clone=s=>({...s,own:s.own.slice(),line:s.line.slice(),foes:s.foes.map(f=>({...f,to:f.to.slice()})),ice:s.ice.map(x=>({...x})),spawn:s.spawn.map(x=>({...x})),ev:[]});
+const share=s=>s.own.reduce((a,b)=>a+b,0)/N;
+const foeAt=(s,i)=>s.foes.find(f=>f.i===i);
+
+function newGame(level,seed){
+  const s={level,seed:seed>>>0,own:new Uint8Array(N),line:[],crab:5*C+3,foes:[],ice:[],spawn:[],hearts:RULES.hearts,turn:1,steps:RULES.steps,left:RULES.steps,caught:0,total:0,best:0,id:1,over:'',ev:[]};
+  for(let k=0;k<5;k++)rnd(s);
+  s.own[s.crab]=1;for(const j of NB[s.crab])s.own[j]=1;
+  const put=(k,min)=>{for(let z=0;z<60;z++){const i=rnd(s)*N|0;if(!s.own[i]&&!foeAt(s,i)&&dist(i,s.crab)>=min){s.foes.push({id:s.id++,k,i,to:[],nap:0});return}}};
+  for(let n=0;n<3+level;n++)put('jelly',2);put('puff',2);put('puff',2);put('puff',3);if(level>1)put('sword',3);
+  plan(s);return s;
+}
+/* what one step costs, or -1 if not allowed */
+function cost(s,j){
+  if(!NB[s.crab].includes(j)||foeAt(s,j))return-1;
+  if(s.own[j])return 0;
+  const k=s.line.indexOf(j);if(k>=0)return k<=s.line.length-6?0:-1;
+  return s.left>0?1:-1;
+}
+function step(s,j){
+  const c=cost(s,j);if(c<0)return false;
+  s.left-=c;s.crab=j;
+  if(s.own[j]){if(s.line.length)close(s)}
+  else if(s.line.includes(j))close(s);
+  else s.line.push(j);
+  return true;
+}
+function close(s){
+  const wall=s.own.slice();for(const i of s.line)wall[i]=1;
+  const out=new Uint8Array(N),q=[];
+  for(let i=0;i<N;i++)if(EDGE[i]&&!wall[i]){out[i]=1;q.push(i)}
+  while(q.length)for(const j of NB[q.pop()])if(!wall[j]&&!out[j]){out[j]=1;q.push(j)}
+  const hit=[];
+  for(let i=0;i<N;i++)if(!out[i]&&!s.own[i]){s.own[i]=1;s.ev.push(['own',i]);const f=foeAt(s,i);if(f)hit.push(f)}
+  s.line=[];
+  while(hit.length){const f=hit.shift();if(f.dead)continue;f.dead=1;s.caught++;s.total++;s.ev.push(['catch',f.i]);
+    if(f.k==='puff'){s.ev.push(['boom',f.i]);for(const j of NB[f.i]){if(!s.own[j]){s.own[j]=1;s.ev.push(['own',j])}const g=foeAt(s,j);if(g&&!g.dead)hit.push(g)}}}
+  s.foes=s.foes.filter(f=>!f.dead);
+}
+const snap=s=>{if(s.line.length){s.ev.push(['cut']);s.cut=1}s.line=s.own[s.crab]?[]:[s.crab]};
+function hurt(s){s.hearts--;s.hit=1;s.ev.push(['hurt',s.crab])}
+/* everything that was shown in coral now happens */
+function foesMove(s){
+  s.cut=s.hit=0;
+  for(const f of s.foes){for(const j of f.to){
+      if(s.foes.some(g=>g!==f&&!g.dead&&g.i===j))break;
+      if(j===s.crab){hurt(s);f.dead=1;f.i=j;snap(s);break}
+      f.i=j;if(s.line.includes(j))snap(s);
+      if(f.k==='jelly'&&s.own[j])s.own[j]=0}}
+  s.foes=s.foes.filter(f=>!f.dead);
+}
+function iceFalls(s){
+  for(const x of s.ice)if(--x.n<=0){const a=[x.i,...NB[x.i]];s.ev.push(['ice',x.i]);
+      for(const j of a){s.own[j]=0;const f=foeAt(s,j);if(f){f.dead=1;s.total++;s.caught++;s.ev.push(['catch',j])}}
+      s.foes=s.foes.filter(f=>!f.dead);
+      if(a.includes(s.crab)){hurt(s);snap(s)}else if(s.line.some(i=>a.includes(i)))snap(s);
+      else if(!s.own[s.crab]&&!s.line.length)s.line=[s.crab]}
+  s.ice=s.ice.filter(x=>x.n>0);
+}
+function finish(s){
+  if(!s.own[s.crab]&&!s.line.length)s.line=[s.crab];
+  s.best=Math.max(s.best,s.caught);
+  if(s.hearts<=0)return s.over='dead';
+  if(share(s)>=goalOf(s))return s.over='win';
+  if(s.turn>=RULES.turns)return s.over='time';
+  for(const x of s.spawn)if(!s.own[x.i]&&!foeAt(s,x.i)&&x.i!==s.crab)s.foes.push({id:s.id++,k:x.k,i:x.i,to:[],nap:0});
+  s.turn++;s.steps=s.left=Math.min(RULES.maxSteps,RULES.steps+s.caught);s.caught=0;plan(s);
+}
+/* enemies decide, and show it */
+function plan(s){
+  const taken=new Set();
+  for(const f of s.foes){f.to=[];
+    if(f.k==='jelly'){const goal=[s.crab,...s.line].sort((a,b)=>dist(f.i,a)-dist(f.i,b))[0];
+      const o=NB[f.i].filter(j=>!taken.has(j)&&!s.foes.some(g=>g.i===j)).map(j=>[dist(j,goal)+rnd(s)*.5,j]).sort((a,b)=>a[0]-b[0]);
+      if(o.length&&o[0][0]<dist(f.i,goal)+1){f.to=[o[0][1]];taken.add(o[0][1])}}
+    if(f.k==='sword'){if(f.nap){f.nap=0;continue}f.nap=1;let b=1e9;
+      for(let d=0;d<6;d++){const p=[];let i=f.i,m=1e9;for(let n=0;n<4;n++){i=go(i,d);if(i<0||s.foes.some(g=>g.i===i&&g.k==='puff'))break;p.push(i);m=Math.min(m,dist(i,s.crab),...s.line.map(l=>dist(i,l)+.2))}
+        if(p.length>1&&m+rnd(s)*.3<b){b=m;f.to=p}}}
+  }
+  s.spawn=[];const L=s.level,n=s.foes.length>=RULES.cap?0:1+(s.turn%2)+(L>1&&s.turn%3===0?1:0)+(L>3?1:0);
+  for(let z=0;z<n;z++)for(let t=0;t<40;t++){const i=rnd(s)*N|0;if(!EDGE[i]||s.own[i]||foeAt(s,i)||taken.has(i)||s.spawn.some(x=>x.i===i)||dist(i,s.crab)<2)continue;
+    const r=rnd(s);s.spawn.push({i,k:r<.3?'puff':r<.3+Math.min(.3,(s.turn+L*3-5)*.03)?'sword':'jelly'});break}
+  const every=L>2||s.turn>8?1:2;
+  if(s.turn>1&&s.turn%every===0&&s.ice.length<2){let i=s.crab;const mine=[...s.own.keys()].filter(i=>s.own[i]);
+    if(rnd(s)<.5&&mine.length)i=mine[rnd(s)*mine.length|0];else{const a=[i,...NB[i]];i=a[rnd(s)*a.length|0]}s.ice.push({i,n:2})}
+}
+/*END*/
+</script>
+<script>
+{
+const $=i=>document.getElementById(i),cv=$('c'),g=cv.getContext('2d'),calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const SEA='#0b1016',ICE='#eef6f2',BAD='#ff6a55',DIM='#2a343d';
+const SP={
+ crab:['##.......##','#.#.....#.#','##..#.#..##','.#.#####.#.','..#######..','.#########.','..#######..','.#.#...#.#.'],
+ jelly:['..###..','.#####.','##.#.##','#######','#.#.#.#','#.#.#.#'],
+ puff:['..#..#..#..','...#####...','#.#######.#','.##.###.##.','.#########.','####...####','.#########.','.#########.','#.#######.#','...#####...','..#..#..#..'],
+ sword:['......#....','.....##....','#...#####..','##.###.####','.##########','##.#######.','#...#####..','.....#.....']
+};
+let base,sim,path=[],level=1,seed=Date.now()%1e9,busy=true,fx=[],shake=0,pos=new Map(),crabAt=null,S=20,ox=0,oy=0,W=0,H=0,warn={};
+const wait=ms=>new Promise(r=>setTimeout(r,calm?ms/3:ms));
+
+/* ---------- sound ---------- */
+let ac;const beep=(f,d=.08,type='square',v=.05,to=f,at=0)=>{if(!ac)return;const o=ac.createOscillator(),a=ac.createGain(),s=ac.currentTime+at;o.type=type;o.frequency.setValueAtTime(f,s);o.frequency.exponentialRampToValueAtTime(to,s+d);a.gain.setValueAtTime(v,s);a.gain.exponentialRampToValueAtTime(.0001,s+d);o.connect(a).connect(ac.destination);o.start(s);o.stop(s+d)};
+
+/* ---------- geometry ---------- */
+const xy=i=>{const[c,r]=cr(i);return[ox+(c+(r&1)*.5+.5)*S*1.7320508,oy+(r*1.5+1)*S]};
+function size(){const b=cv.getBoundingClientRect(),d=Math.min(3,devicePixelRatio||1);W=b.width;H=b.height;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);
+  S=Math.min((W-16)/((C+.5)*1.7320508),(H-8)/((Rw-1)*1.5+2));ox=(W-(C+.5)*1.7320508*S)/2;oy=(H-((Rw-1)*1.5+2)*S)/2;pos.clear();crabAt=null}
+new ResizeObserver(size).observe(cv);
+const hexAt=(x,y)=>{let b=-1,m=S*S*1.1;for(let i=0;i<N;i++){const[a,c]=xy(i),d=(a-x)**2+(c-y)**2;if(d<m){m=d;b=i}}return b};
+function hex(i,k=.93){const[x,y]=xy(i);g.beginPath();for(let a=0;a<6;a++){const t=Math.PI/3*a+Math.PI/6;g.lineTo(x+Math.cos(t)*S*k,y+Math.sin(t)*S*k)}g.closePath()}
+function sprite(k,x,y,col,q=1){const r=SP[k],u=Math.max(1,Math.round(S*1.12/11*2)/2)*q,w=r[0].length,h=r.length;g.fillStyle=col;r.forEach((row,j)=>{for(let i=0;i<w;i++)if(row[i]==='#')g.fillRect(x+(i-w/2)*u,y+(j-h/2)*u,u+.3,u+.3)})}
+
+/* ---------- plan: always replayed from the start of the turn, so undo is exact ---------- */
+function replay(){
+  sim=clone(base);for(const j of path)step(sim,j);
+  const f=clone(sim);foesMove(f);const m=f.hit,c=f.cut;f.hit=f.cut=0;iceFalls(f);warn={hit:m||f.hit,cut:c||f.cut};
+  const gain=Math.round((share(sim)-share(base))*N),n=sim.caught;let t='';
+  if(!path.length)t=`${sim.left} steps. Drag from the crab to draw`;
+  else{t=[n?`Catches ${n}`:'',gain?`+${gain} ground`:'',`${sim.left} step${sim.left===1?'':'s'} left`].filter(Boolean).join(', ');}
+  if(path.length||warn.hit){if(warn.hit)t+='<br><b>You would lose a heart here</b>';else if(warn.cut)t+='<br><b>Your line would be cut</b>'}
+  $('info').innerHTML=t;hud();
+}
+function hud(){const s=sim||base,p=share(s);$('hp').textContent='♥'.repeat(Math.max(0,s.hearts))+'♡'.repeat(Math.max(0,RULES.hearts-s.hearts));$('turn').textContent=`Turn ${s.turn} of ${RULES.turns}`;
+  $('land').textContent=Math.round(p*100)+'% of '+Math.round(goalOf(s)*100)+'%';$('fill').style.width=p*100+'%';$('mark').style.left=goalOf(s)*100+'%';$('undo').disabled=busy||!path.length;$('end').disabled=busy}
+function extend(j){
+  if(j<0||j===sim.crab)return;
+  const at=[base.crab,...path];if(at[at.length-2]===j){path.pop();beep(200,.04);return replay()}
+  if(cost(sim,j)>=0){path.push(j);const n=sim.caught;replay();sim.caught>n?beep(520,.12,'square',.05,900):beep(300+path.length*18,.04);return}
+  if(NB[sim.crab].includes(j))return;
+  /* tapped further away: cheapest route */
+  const D=new Map([[sim.crab,0]]),from={},q=[sim.crab];
+  while(q.length){q.sort((a,b)=>D.get(a)-D.get(b));const i=q.shift();if(i===j)break;
+    for(const n of NB[i]){if(foeAt(sim,n)||(sim.line.includes(n)&&n!==j))continue;const d=D.get(i)+(sim.own[n]?0.01:1);if(d<=sim.left+.9&&d<(D.get(n)??1e9)){D.set(n,d);from[n]=i;q.push(n)}}}
+  if(from[j]==null)return;const r=[];for(let i=j;i!==sim.crab;i=from[i])r.unshift(i);
+  for(const n of r){if(cost(sim,n)<0)break;path.push(n);step(sim,n)}beep(420,.06);replay();
+}
+let down=false,last=-1;const at=e=>{const b=cv.getBoundingClientRect();return hexAt(e.clientX-b.left,e.clientY-b.top)};
+cv.addEventListener('pointerdown',e=>{if(busy)return;down=true;last=at(e);cv.setPointerCapture(e.pointerId);extend(last)});
+cv.addEventListener('pointermove',e=>{if(!down||busy)return;const j=at(e);if(j>=0&&j!==last){last=j;extend(j)}});
+for(const n of['pointerup','pointercancel'])cv.addEventListener(n,()=>down=false);
+$('undo').onclick=()=>{if(busy)return;path=[];replay()};
+$('end').onclick=endTurn;
+addEventListener('keydown',e=>{if(e.code==='Enter'&&!busy&&e.target===document.body)endTurn();if(e.code==='Backspace'&&!busy){path.pop();replay()}});
+
+/* ---------- playing a turn ---------- */
+function show(ev){let k=0;for(const[e,i]of ev){
+  if(e==='own')fx.push({k:'own',i,l:.35});
+  if(e==='catch'){fx.push({k:'pop',i,l:.5});beep(300*2**(Math.min(k,20)/12),.09,'square',.06,undefined,k++*.06)}
+  if(e==='boom'){fx.push({k:'ring',i,l:.45});shake=8;beep(150,.3,'sawtooth',.08,40)}
+  if(e==='ice'){fx.push({k:'ice',i,l:.55});shake=12;beep(120,.5,'sawtooth',.1,35)}
+  if(e==='cut')beep(1200,.18,'square',.07,250);
+  if(e==='hurt'){shake=14;beep(220,.4,'sawtooth',.1,50);fx.push({k:'ring',i,l:.45,bad:1})}}}
+async function endTurn(){
+  if(busy)return;busy=true;down=false;$('info').textContent='';
+  let s=clone(base);sim=s;const walk=path;path=[];hud();
+  for(const j of walk){s.ev=[];step(s,j);show(s.ev);hud();await wait(s.ev.length?260:70)}
+  s.ev=[];await wait(120);foesMove(s);show(s.ev);hud();
+  if(s.cut&&!s.hit)$('info').innerHTML='<b>Line cut!</b>';if(s.hit)$('info').innerHTML='<b>Hit!</b>';
+  await wait(420);
+  if(s.ice.some(x=>x.n<=1)){s.ev=[];iceFalls(s);show(s.ev);hud();await wait(560)}else iceFalls(s);
+  finish(s);s.ev=[];base=s;
+  if(s.over){sim=s;hud();await wait(350);return result(s)}
+  busy=false;replay();
+}
+function result(s){
+  const win=s.over==='win';if(win){level++;[0,4,7,12].forEach((n,i)=>beep(440*2**(n/12),.2,'square',.06,undefined,i*.1))}
+  $('title').textContent=win?`Board ${s.level} won`:s.over==='dead'?'No hearts left':'Out of turns';
+  $('text').innerHTML=`<p>You held ${Math.round(share(s)*100)}% of the sea floor on turn ${s.turn}.</p><p>Caught ${s.total}, best turn ${s.best}.</p>`+(win?`<p>Board ${level} brings more enemies and more ice.</p>`:'');
+  $('go').textContent=win?'Next board':'Try again';$('panel').hidden=false}
+function start(){seed=(seed*48271+11)%2147483647;base=newGame(level,seed);path=[];fx=[];pos.clear();crabAt=null;busy=false;$('panel').hidden=true;replay()}
+$('go').onclick=()=>{try{ac=ac||new AudioContext();ac.resume()}catch{}start()};
+
+/* ---------- drawing ---------- */
+function arrow(pts,col){g.strokeStyle=col;g.lineWidth=Math.max(2,S*.13);g.lineJoin='round';g.lineCap='round';
+  const a=pts[pts.length-2],b=pts[pts.length-1],t=Math.atan2(b[1]-a[1],b[0]-a[0]),h=S*.34;
+  const st=[pts[0][0]+(pts[1][0]-pts[0][0])*.42,pts[0][1]+(pts[1][1]-pts[0][1])*.42];
+  g.beginPath();g.moveTo(...st);for(const p of pts.slice(1))g.lineTo(...p);
+  g.moveTo(b[0]-Math.cos(t-.7)*h,b[1]-Math.sin(t-.7)*h);g.lineTo(...b);g.lineTo(b[0]-Math.cos(t+.7)*h,b[1]-Math.sin(t+.7)*h);g.stroke()}
+let prev=0;
+function draw(ms){
+  const dt=Math.min(.05,(ms-prev)/1000||0);prev=ms;requestAnimationFrame(draw);if(!sim||!W)return;const s=sim,T=ms/1000;
+  shake=Math.max(0,shake-dt*40);g.save();g.clearRect(0,0,W,H);if(shake&&!calm)g.translate((Math.random()-.5)*shake,(Math.random()-.5)*shake);
+  const ease=(m,k,i)=>{const t=xy(i);let p=m.get(k);if(!p)m.set(k,p=[...t]);const q=1-Math.exp(-dt*16);p[0]+=(t[0]-p[0])*q;p[1]+=(t[1]-p[1])*q;return p};
+  for(let i=0;i<N;i++){hex(i);if(s.own[i]){g.fillStyle=ICE;g.fill();if(!base.own[i]&&!busy){g.save();g.clip();const[x,y]=xy(i);g.strokeStyle=SEA;g.lineWidth=1.5;g.beginPath();for(let k=-2;k<=2;k++){g.moveTo(x-S+k*S*.4,y+S);g.lineTo(x+S+k*S*.4,y-S)}g.stroke();g.restore()}}
+    else{g.strokeStyle=DIM;g.lineWidth=1.5;g.stroke()}}
+  for(const x of s.ice)for(const j of[x.i,...NB[x.i]]){hex(j,.84);g.strokeStyle=BAD;g.lineWidth=x.n<2?3.5:1.5;g.setLineDash(x.n<2?[]:[4,5]);g.stroke();g.setLineDash([])}
+  for(const x of s.spawn){const[a,b]=xy(x.i);g.globalAlpha=.4;sprite(x.k,a,b,ICE,.75);g.globalAlpha=1}
+  if(s.line.length){g.strokeStyle=ICE;g.lineWidth=S*.42;g.lineCap='round';g.lineJoin='round';g.beginPath();
+    const f=s.line[0],h=NB[f].find(j=>s.own[j]);if(h!=null)g.moveTo(...xy(h));for(const i of s.line)g.lineTo(...xy(i));if(s.line.length<2&&h==null){const[x,y]=xy(f);g.arc(x,y,1,0,7)}g.stroke()}
+  if(!busy)for(const f of s.foes)if(f.to.length){let stop=f.to.length;for(let k=0;k<f.to.length;k++)if(f.to[k]===s.crab){stop=k+1;break}arrow([f.i,...f.to.slice(0,stop)].map(xy),BAD)}
+  for(const f of s.foes){const p=ease(pos,f.id,f.i),ink=s.own[f.i]?SEA:ICE;sprite(f.k,p[0],p[1]+(f.k==='jelly'&&!calm?Math.sin(T*4+f.id)*1.5:0),ink)}
+  for(const x of s.ice){const[a,b]=xy(x.i),r=S*.36;g.fillStyle=BAD;g.beginPath();g.arc(a,b-S*.5,r,0,7);g.fill();g.fillStyle=SEA;g.font=`700 ${S*.55}px "Pixelify Sans",monospace`;g.textAlign='center';g.textBaseline='middle';g.fillText(x.n,a,b-S*.48)}
+  {const m=crabAt||(crabAt=new Map()),p=ease(m,0,s.crab),on=s.own[s.crab];
+   if(!on){g.fillStyle=SEA;g.beginPath();g.arc(p[0],p[1],S*.78,0,7);g.fill()}
+   if(!busy){g.strokeStyle=warn.hit?BAD:on?SEA:ICE;g.lineWidth=2.5;g.beginPath();g.arc(p[0],p[1],S*(.8+(calm?0:Math.sin(T*5)*.04)),0,7);g.stroke()}
+   sprite('crab',p[0],p[1],on?SEA:ICE,1.05)}
+  for(const f of fx){f.l-=dt;const[x,y]=xy(f.i);
+    if(f.k==='own'&&f.l>0){hex(f.i,.93*f.l/.35);g.fillStyle=BAD;g.globalAlpha=.0;g.fill();g.globalAlpha=1;hex(f.i,.93+f.l);g.strokeStyle=ICE;g.lineWidth=2;g.stroke()}
+    if(f.k==='pop'&&f.l>0){const q=1-f.l/.5;g.fillStyle=s.own[f.i]?SEA:ICE;for(let k=0;k<8;k++){const a=k*.785;g.fillRect(x+Math.cos(a)*S*q*1.3-2,y+Math.sin(a)*S*q*1.3-2,4,4)}}
+    if(f.k==='ring'&&f.l>0){const q=1-f.l/.45;g.strokeStyle=f.bad?BAD:ICE;g.lineWidth=S*.5*(1-q)+1;g.beginPath();g.arc(x,y,S*2.6*q,0,7);g.stroke()}
+    if(f.k==='ice'&&f.l>0){const q=Math.min(1,(1-f.l/.55)*3);g.fillStyle=ICE;g.strokeStyle=SEA;g.lineWidth=3;g.globalAlpha=Math.min(1,f.l*5);g.beginPath();const e=-S+(y+S)*q;g.moveTo(x-S*1.5,-S*2);g.lineTo(x-S*.5,e*.7);g.lineTo(x,e);g.lineTo(x+S*.6,e*.65);g.lineTo(x+S*1.5,-S*2);g.closePath();g.fill();g.stroke();g.globalAlpha=1}}
+  fx=fx.filter(f=>f.l>0);g.restore();
+}
+base=newGame(1,12345);sim=base;hud();requestAnimationFrame(draw);
+window.game={get s(){return{base,sim,path,busy,level}},extend,xy,endTurn};
+}
+</script>
+</body>
+</html>
